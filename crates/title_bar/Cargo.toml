@@ -36,7 +36,6 @@ call.workspace = true
 channel.workspace = true
 chrono.workspace = true
 client.workspace = true
-cloud_api_types.workspace = true
 db.workspace = true
 
 git_ui_core.workspace = true

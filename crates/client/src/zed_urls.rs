@@ -4,11 +4,7 @@
 //! links appropriate for the environment (e.g., by linking to a local copy of
 //! zed.dev in development).
 
-use gpui::App;
 use http_client::{HttpClientWithUrl, Url};
-use settings::Settings;
-
-use crate::ClientSettings;
 
 /// Routes requests to the Zed API, which is separate from Cloud.
 pub trait ApiUrlExt {
@@ -26,28 +22,6 @@ impl ApiUrlExt for HttpClientWithUrl {
         };
         Ok(Url::parse_with_params(&format!("{base}{path}"), query)?)
     }
-}
-
-fn server_url(cx: &App) -> &str {
-    &ClientSettings::get_global(cx).server_url
-}
-
-/// Returns the URL to the account page on zed.dev.
-pub fn account_url(cx: &App) -> String {
-    format!("{server_url}/account", server_url = server_url(cx))
-}
-
-/// Returns the URL to the start trial page on zed.dev.
-pub fn start_trial_url(cx: &App) -> String {
-    format!(
-        "{server_url}/account/start-trial",
-        server_url = server_url(cx)
-    )
-}
-
-/// Returns the URL to the upgrade page on zed.dev.
-pub fn upgrade_to_zed_pro_url(cx: &App) -> String {
-    format!("{server_url}/account/upgrade", server_url = server_url(cx))
 }
 
 #[cfg(test)]

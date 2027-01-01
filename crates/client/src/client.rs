@@ -10,21 +10,16 @@ use anyhow::{Context as _, Result, anyhow};
 use async_tungstenite::tungstenite::{
     client::IntoClientRequest,
     error::Error as WebsocketError,
-    http::{HeaderValue, Request, StatusCode},
+    http::{HeaderValue, StatusCode},
 };
 use clock::SystemClock;
 use cloud_api_client::CloudApiClient;
 pub use cloud_api_client::CloudUrlExt;
-use cloud_api_client::websocket_protocol::MessageToClient;
-use credentials_provider::CredentialsProvider;
-use feature_flags::FeatureFlagAppExt as _;
 use futures::{
-    AsyncReadExt, FutureExt, SinkExt, Stream, StreamExt, TryFutureExt as _, TryStreamExt,
-    channel::{mpsc, oneshot},
-    future::BoxFuture,
+    FutureExt, SinkExt, Stream, StreamExt, TryFutureExt as _, TryStreamExt, future::BoxFuture,
     stream::BoxStream,
 };
-use gpui::{App, AsyncApp, Entity, Global, Task, TaskExt, WeakEntity, actions};
+use gpui::{App, AsyncApp, Entity, Global, Task, WeakEntity};
 use http_client::{HttpClient, HttpClientWithUrl, http, read_proxy_from_env};
 use parking_lot::{Mutex, RwLock};
 use postage::watch;
@@ -32,11 +27,11 @@ use proxy::{connect_proxy_stream, excluded_from_proxy};
 use rand::prelude::*;
 use release_channel::{AppVersion, ReleaseChannel};
 use rpc::proto::{AnyTypedEnvelope, EnvelopedMessage, PeerId, RequestMessage};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use settings::{RegisterSetting, Settings, SettingsContent};
+use std::cmp;
 use std::{
     any::TypeId,
-    convert::TryFrom,
     future::Future,
     marker::PhantomData,
     sync::{
@@ -45,7 +40,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use std::{cmp, pin::Pin};
 use telemetry::Telemetry;
 use thiserror::Error;
 use tokio::net::TcpStream;
@@ -60,20 +54,6 @@ static ZED_SERVER_URL: LazyLock<Option<String>> =
     LazyLock::new(|| std::env::var("ZED_SERVER_URL").ok());
 static ZED_RPC_URL: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("ZED_RPC_URL").ok());
 
-pub static IMPERSONATE_LOGIN: LazyLock<Option<String>> = LazyLock::new(|| {
-    std::env::var("ZED_IMPERSONATE")
-        .ok()
-        .filter(|s| !s.is_empty())
-});
-
-pub static USE_WEB_LOGIN: LazyLock<bool> = LazyLock::new(|| std::env::var("ZED_WEB_LOGIN").is_ok());
-
-pub static ADMIN_API_TOKEN: LazyLock<Option<String>> = LazyLock::new(|| {
-    std::env::var("ZED_ADMIN_API_TOKEN")
-        .ok()
-        .filter(|s| !s.is_empty())
-});
-
 pub static ZED_ALWAYS_ACTIVE: LazyLock<bool> =
     LazyLock::new(|| std::env::var("ZED_ALWAYS_ACTIVE").is_ok_and(|e| !e.is_empty()));
 
@@ -81,30 +61,9 @@ pub const INITIAL_RECONNECTION_DELAY: Duration = Duration::from_millis(500);
 pub const MAX_RECONNECTION_DELAY: Duration = Duration::from_secs(30);
 pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(20);
 
-actions!(
-    client,
-    [
-        /// Signs in to Zed account.
-        SignIn,
-        /// Signs out of Zed account.
-        SignOut,
-        /// Reconnects to the collaboration server.
-        Reconnect
-    ]
-);
-
 #[derive(Deserialize, RegisterSetting)]
 pub struct ClientSettings {
     pub server_url: String,
-    /// Overrides the key used to store credentials in the system keychain.
-    /// Defaults to `server_url` when unset.
-    ///
-    /// Useful when running multiple Zed instances side by side without them
-    /// overwriting each other's keychain entries.
-    ///
-    /// Note: changing this after signing in will require signing in again, as
-    /// existing credentials are stored under the old key.
-    pub credentials_url: Option<String>,
 }
 
 impl Settings for ClientSettings {
@@ -112,12 +71,10 @@ impl Settings for ClientSettings {
         if let Some(server_url) = &*ZED_SERVER_URL {
             return Self {
                 server_url: server_url.clone(),
-                credentials_url: content.credentials_url.clone(),
             };
         }
         Self {
             server_url: content.server_url.clone().unwrap(),
-            credentials_url: content.credentials_url.clone(),
         }
     }
 }
@@ -156,43 +113,6 @@ impl Settings for ProxySettings {
     }
 }
 
-pub fn init(client: &Arc<Client>, cx: &mut App) {
-    let client = Arc::downgrade(client);
-    cx.on_action({
-        let client = client.clone();
-        move |_: &SignIn, cx| {
-            if let Some(client) = client.upgrade() {
-                cx.spawn(async move |cx| client.sign_in_with_optional_connect(true, cx).await)
-                    .detach_and_log_err(cx);
-            }
-        }
-    })
-    .on_action({
-        let client = client.clone();
-        move |_: &SignOut, cx| {
-            if let Some(client) = client.upgrade() {
-                cx.spawn(async move |cx| {
-                    client.sign_out(cx).await;
-                })
-                .detach();
-            }
-        }
-    })
-    .on_action({
-        let client = client;
-        move |_: &Reconnect, cx| {
-            if let Some(client) = client.upgrade() {
-                cx.spawn(async move |cx| {
-                    client.reconnect(cx);
-                })
-                .detach();
-            }
-        }
-    });
-}
-
-pub type MessageToClientHandler = Box<dyn Fn(&MessageToClient, &mut App) + Send + Sync + 'static>;
-
 struct GlobalClient(Arc<Client>);
 
 impl Global for GlobalClient {}
@@ -203,11 +123,8 @@ pub struct Client {
     http: Arc<HttpClientWithUrl>,
     cloud_client: Arc<CloudApiClient>,
     telemetry: Arc<Telemetry>,
-    credentials_provider: ClientCredentialsProvider,
     state: RwLock<ClientState>,
     handler_set: Mutex<ProtoMessageHandlerSet>,
-    message_to_client_handlers: Mutex<Vec<MessageToClientHandler>>,
-    sign_out_tx: Mutex<Option<mpsc::UnboundedSender<()>>>,
 
     #[cfg(any(test, feature = "test-support"))]
     authenticate:
@@ -324,11 +241,7 @@ impl Status {
 struct ClientState {
     credentials: Option<Credentials>,
     status: (watch::Sender<Status>, watch::Receiver<Status>),
-    /// Bumped each time the cloud websocket finishes its handshake. Starts at `0` so
-    /// subscribers can distinguish "no connection yet" from a real reconnect.
-    cloud_connection_id: (watch::Sender<u64>, watch::Receiver<u64>),
     _reconnect_task: Option<Task<()>>,
-    _cloud_connection_task: Option<Task<()>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -343,95 +256,12 @@ impl Credentials {
     }
 }
 
-pub struct ClientCredentialsProvider {
-    provider: Arc<dyn CredentialsProvider>,
-}
-
-impl ClientCredentialsProvider {
-    pub fn new(cx: &App) -> Self {
-        Self {
-            provider: zed_credentials_provider::global(cx),
-        }
-    }
-
-    fn server_url(&self, cx: &AsyncApp) -> Result<String> {
-        Ok(cx.update(|cx| ClientSettings::get_global(cx).server_url.clone()))
-    }
-
-    /// Returns the key used for credential storage in the system keychain.
-    fn credentials_url(&self, cx: &AsyncApp) -> Result<String> {
-        let from_settings = cx.update(|cx| ClientSettings::get_global(cx).credentials_url.clone());
-        Ok(from_settings.unwrap_or(self.server_url(cx)?))
-    }
-
-    /// Reads the credentials from the provider.
-    fn read_credentials<'a>(
-        &'a self,
-        cx: &'a AsyncApp,
-    ) -> Pin<Box<dyn Future<Output = Option<Credentials>> + 'a>> {
-        async move {
-            if IMPERSONATE_LOGIN.is_some() {
-                return None;
-            }
-
-            let credentials_url = self.credentials_url(cx).ok()?;
-            let (user_id, access_token) = self
-                .provider
-                .read_credentials(&credentials_url, cx)
-                .await
-                .log_err()
-                .flatten()?;
-
-            Some(Credentials {
-                user_id: user_id.parse().ok()?,
-                access_token: String::from_utf8(access_token).ok()?,
-            })
-        }
-        .boxed_local()
-    }
-
-    /// Writes the credentials to the provider.
-    fn write_credentials<'a>(
-        &'a self,
-        user_id: u64,
-        access_token: String,
-        cx: &'a AsyncApp,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
-        async move {
-            let credentials_url = self.credentials_url(cx)?;
-            self.provider
-                .write_credentials(
-                    &credentials_url,
-                    &user_id.to_string(),
-                    access_token.as_bytes(),
-                    cx,
-                )
-                .await
-        }
-        .boxed_local()
-    }
-
-    /// Deletes the credentials from the provider.
-    fn delete_credentials<'a>(
-        &'a self,
-        cx: &'a AsyncApp,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
-        async move {
-            let credentials_url = self.credentials_url(cx)?;
-            self.provider.delete_credentials(&credentials_url, cx).await
-        }
-        .boxed_local()
-    }
-}
-
 impl Default for ClientState {
     fn default() -> Self {
         Self {
             credentials: None,
             status: watch::channel_with(Status::SignedOut),
-            cloud_connection_id: watch::channel_with(0),
             _reconnect_task: None,
-            _cloud_connection_task: None,
         }
     }
 }
@@ -555,11 +385,8 @@ impl Client {
             telemetry: Telemetry::new(clock, http.clone(), cx),
             cloud_client: Arc::new(CloudApiClient::new(http.clone())),
             http,
-            credentials_provider: ClientCredentialsProvider::new(cx),
             state: Default::default(),
             handler_set: Default::default(),
-            message_to_client_handlers: Mutex::new(Vec::new()),
-            sign_out_tx: Mutex::new(None),
 
             #[cfg(any(test, feature = "test-support"))]
             authenticate: Default::default(),
@@ -586,10 +413,6 @@ impl Client {
 
     pub fn http_client(&self) -> Arc<HttpClientWithUrl> {
         self.http.clone()
-    }
-
-    pub fn credentials_provider(&self) -> Arc<dyn CredentialsProvider> {
-        self.credentials_provider.provider.clone()
     }
 
     pub fn cloud_client(&self) -> Arc<CloudApiClient> {
@@ -658,14 +481,6 @@ impl Client {
         self.state.read().status.1.clone()
     }
 
-    /// Watches successful cloud websocket reconnections.
-    ///
-    /// The value is bumped each time the websocket handshake completes. The
-    /// initial `0` means no reconnection yet.
-    pub fn cloud_connection_id(&self) -> watch::Receiver<u64> {
-        self.state.read().cloud_connection_id.1.clone()
-    }
-
     fn set_status(self: &Arc<Self>, status: Status, cx: &AsyncApp) {
         log::info!("set status on client {}: {:?}", self.id(), status);
         let mut state = self.state.write();
@@ -685,7 +500,7 @@ impl Client {
 
                     let mut delay = INITIAL_RECONNECTION_DELAY;
                     loop {
-                        match client.connect(true, cx).await {
+                        match client.connect(cx).await {
                             ConnectionResult::Timeout => {
                                 log::error!("client connect attempt timed out")
                             }
@@ -725,7 +540,6 @@ impl Client {
             Status::SignedOut | Status::UpgradeRequired => {
                 self.telemetry.set_authenticated_user_info(None, false);
                 state._reconnect_task.take();
-                state._cloud_connection_task.take();
             }
             _ => {}
         }
@@ -853,18 +667,7 @@ impl Client {
         }
     }
 
-    pub async fn has_credentials(&self, cx: &AsyncApp) -> bool {
-        self.credentials_provider
-            .read_credentials(cx)
-            .await
-            .is_some()
-    }
-
-    pub async fn sign_in(
-        self: &Arc<Self>,
-        try_provider: bool,
-        cx: &AsyncApp,
-    ) -> Result<Credentials> {
+    pub async fn sign_in(self: &Arc<Self>, cx: &AsyncApp) -> Result<Credentials> {
         let is_reauthenticating = if self.status().borrow().is_signed_out() {
             self.set_status(Status::Authenticating, cx);
             false
@@ -882,20 +685,6 @@ impl Client {
             credentials = Some(old_credentials);
         }
 
-        if credentials.is_none()
-            && try_provider
-            && let Some(stored_credentials) = self.credentials_provider.read_credentials(cx).await
-        {
-            if self.validate_credentials(&stored_credentials, cx).await? {
-                credentials = Some(stored_credentials);
-            } else {
-                self.credentials_provider
-                    .delete_credentials(cx)
-                    .await
-                    .log_err();
-            }
-        }
-
         if credentials.is_none() {
             let mut status_rx = self.status();
             let _ = status_rx.next().await;
@@ -903,13 +692,6 @@ impl Client {
                 authenticate = self.authenticate(cx).fuse() => {
                     match authenticate {
                         Ok(creds) => {
-                            if IMPERSONATE_LOGIN.is_none() {
-                                self.credentials_provider
-                                    .write_credentials(creds.user_id, creds.access_token.clone(), cx)
-                                    .await
-                                    .log_err();
-                            }
-
                             credentials = Some(creds);
                         },
                         Err(err) => {
@@ -959,123 +741,7 @@ impl Client {
         }
     }
 
-    /// Maintains a WebSocket connection with Cloud for receiving updates from the server.
-    ///
-    /// The connection is re-established with exponential backoff if it drops or fails to
-    /// establish.
-    fn connect_to_cloud(self: &Arc<Self>, cx: &AsyncApp) {
-        let this = self.clone();
-        let task = cx.spawn(async move |cx| {
-            #[cfg(any(test, feature = "test-support"))]
-            let mut rng = StdRng::seed_from_u64(0);
-            #[cfg(not(any(test, feature = "test-support")))]
-            let mut rng = StdRng::from_os_rng();
-
-            let mut delay = INITIAL_RECONNECTION_DELAY;
-            loop {
-                match Self::run_cloud_connection(&this, cx).await {
-                    Ok(()) => {
-                        log::info!("cloud websocket disconnected, will reconnect");
-                        delay = INITIAL_RECONNECTION_DELAY;
-                    }
-                    Err(err) => {
-                        log::warn!(
-                            "cloud websocket connect failed: {err:#}; retrying in {delay:?}"
-                        );
-                    }
-                }
-
-                let jitter = Duration::from_millis(rng.random_range(0..delay.as_millis() as u64));
-                cx.background_executor().timer(delay + jitter).await;
-                delay = cmp::min(delay * 2, MAX_RECONNECTION_DELAY);
-            }
-        });
-        self.state.write()._cloud_connection_task = Some(task);
-    }
-
-    /// Runs a single attempt of the cloud websocket connection, returning once the connection
-    /// closes (cleanly or otherwise) or fails to establish.
-    async fn run_cloud_connection(self: &Arc<Self>, cx: &mut AsyncApp) -> Result<()> {
-        let connect_task = cx.update({
-            let cloud_client = self.cloud_client.clone();
-            move |cx| cloud_client.connect(cx)
-        })?;
-        let connection = connect_task.await?;
-
-        let (mut messages, _cloud_io_task) = cx.update(|cx| connection.spawn(cx));
-
-        {
-            let mut state = self.state.write();
-            let mut cloud_connection_id = state.cloud_connection_id.0.borrow_mut();
-            *cloud_connection_id = cloud_connection_id.saturating_add(1);
-        }
-
-        while let Some(message) = messages.next().await {
-            if let Some(message) = message.log_err() {
-                self.handle_message_to_client(message, cx);
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Performs a sign-in and also (optionally) connects to Collab.
-    ///
-    /// Only Zed staff automatically connect to Collab.
-    pub async fn sign_in_with_optional_connect(
-        self: &Arc<Self>,
-        try_provider: bool,
-        cx: &AsyncApp,
-    ) -> Result<()> {
-        // Don't try to sign in again if we're already connected to Collab, as it will temporarily disconnect us.
-        if self.status().borrow().is_connected() {
-            return Ok(());
-        }
-
-        let (is_staff_tx, is_staff_rx) = oneshot::channel::<bool>();
-        let mut is_staff_tx = Some(is_staff_tx);
-        cx.update(|cx| {
-            cx.on_flags_ready(move |state, _cx| {
-                if let Some(is_staff_tx) = is_staff_tx.take() {
-                    is_staff_tx.send(state.is_staff).log_err();
-                }
-            })
-            .detach();
-        });
-
-        let credentials = self.sign_in(try_provider, cx).await?;
-
-        self.connect_to_cloud(cx);
-
-        cx.update(move |cx| {
-            cx.spawn({
-                let client = self.clone();
-                async move |cx| {
-                    let is_staff = is_staff_rx.await?;
-                    if is_staff {
-                        match client.connect_with_credentials(credentials, cx).await {
-                            ConnectionResult::Timeout => Err(anyhow!("connection timed out")),
-                            ConnectionResult::ConnectionReset => Err(anyhow!("connection reset")),
-                            ConnectionResult::Result(result) => {
-                                result.context("client auth and connect")
-                            }
-                        }
-                    } else {
-                        Ok(())
-                    }
-                }
-            })
-            .detach_and_log_err(cx);
-        });
-
-        Ok(())
-    }
-
-    pub async fn connect(
-        self: &Arc<Self>,
-        try_provider: bool,
-        cx: &AsyncApp,
-    ) -> ConnectionResult<()> {
+    pub async fn connect(self: &Arc<Self>, cx: &AsyncApp) -> ConnectionResult<()> {
         let was_disconnected = match *self.status().borrow() {
             Status::SignedOut | Status::Authenticated => true,
             Status::ConnectionError
@@ -1095,7 +761,7 @@ impl Client {
                 );
             }
         };
-        let credentials = match self.sign_in(try_provider, cx).await {
+        let credentials = match self.sign_in(cx).await {
             Ok(credentials) => credentials,
             Err(err) => return ConnectionResult::Result(Err(err)),
         };
@@ -1241,13 +907,18 @@ impl Client {
         Ok(())
     }
 
-    fn authenticate(self: &Arc<Self>, cx: &AsyncApp) -> Task<Result<Credentials>> {
+    /// There is no way for users to sign in, so only tests can obtain credentials.
+    fn authenticate(
+        self: &Arc<Self>,
+        #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_variables))]
+        cx: &AsyncApp,
+    ) -> Task<Result<Credentials>> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(callback) = self.authenticate.read().as_ref() {
             return callback(cx);
         }
 
-        self.authenticate_with_browser(cx)
+        Task::ready(Err(anyhow!("signing in is not supported")))
     }
 
     fn establish_connection(
@@ -1410,202 +1081,6 @@ impl Client {
         })
     }
 
-    pub fn authenticate_with_browser(self: &Arc<Self>, cx: &AsyncApp) -> Task<Result<Credentials>> {
-        let http = self.http.clone();
-        let this = self.clone();
-        cx.spawn(async move |cx| {
-            let background = cx.background_executor().clone();
-
-            let (open_url_tx, open_url_rx) = oneshot::channel::<String>();
-            cx.update(|cx| {
-                cx.spawn(async move |cx| {
-                    if let Ok(url) = open_url_rx.await {
-                        cx.update(|cx| cx.open_url(&url));
-                    }
-                })
-                .detach();
-            });
-
-            let credentials = background
-                .clone()
-                .spawn(async move {
-                    // Generate a pair of asymmetric encryption keys. The public key will be used by the
-                    // zed server to encrypt the user's access token, so that it can'be intercepted by
-                    // any other app running on the user's device.
-                    let (public_key, private_key) =
-                        rpc::auth::keypair().context("failed to generate keypair for auth")?;
-                    let public_key = String::try_from(public_key)
-                        .context("failed to serialize public key for auth")?;
-
-                    if let Some((login, token)) =
-                        IMPERSONATE_LOGIN.as_ref().zip(ADMIN_API_TOKEN.as_ref())
-                    {
-                        if !*USE_WEB_LOGIN {
-                            eprintln!("authenticate as admin {login}, {token}");
-
-                            return this
-                                .authenticate_as_admin(http, login.clone(), token.clone())
-                                .await;
-                        }
-                    }
-
-                    // Start an HTTP server to receive the redirect from Zed's sign-in page.
-                    let server = tiny_http::Server::http("127.0.0.1:0")
-                        .map_err(|e| anyhow!(e).context("failed to bind callback port"))?;
-                    let port = server
-                        .server_addr()
-                        .to_ip()
-                        .context("server not bound to a TCP address")?
-                        .port();
-
-                    #[derive(Serialize)]
-                    struct NativeAppSignInQueryParams {
-                        native_app_port: u16,
-                        native_app_public_key: String,
-                        system_id: Option<Arc<str>>,
-                    }
-
-                    // Open the Zed sign-in page in the user's browser, with query parameters that indicate
-                    // that the user is signing in from a Zed app running on the same device.
-                    let url = http.build_url(&format!(
-                        "/native_app_signin?{}",
-                        serde_urlencoded::to_string(&NativeAppSignInQueryParams {
-                            native_app_port: port,
-                            native_app_public_key: public_key,
-                            system_id: this.telemetry.system_id(),
-                        })?
-                    ));
-
-                    open_url_tx.send(url).log_err();
-
-                    #[derive(Deserialize)]
-                    struct CallbackParams {
-                        pub user_id: String,
-                        pub access_token: String,
-                    }
-
-                    // Receive the HTTP request from the user's browser. Retrieve the user id and encrypted
-                    // access token from the query params.
-                    //
-                    // TODO - Avoid ever starting more than one HTTP server. Maybe switch to using a
-                    // custom URL scheme instead of this local HTTP server.
-                    let (user_id, access_token) = background
-                        .spawn(async move {
-                            for _ in 0..100 {
-                                if let Some(req) = server.recv_timeout(Duration::from_secs(1))? {
-                                    let path = req.url();
-                                    let url = Url::parse(&format!("http://example.com{}", path))
-                                        .context("failed to parse login notification url")?;
-                                    let callback_params: CallbackParams =
-                                        serde_urlencoded::from_str(url.query().unwrap_or_default())
-                                            .context(
-                                                "failed to parse sign-in callback query parameters",
-                                            )?;
-
-                                    let post_auth_url =
-                                        http.build_url("/native_app_signin_succeeded");
-                                    req.respond(
-                                        tiny_http::Response::empty(302).with_header(
-                                            tiny_http::Header::from_bytes(
-                                                &b"Location"[..],
-                                                post_auth_url.as_bytes(),
-                                            )
-                                            .unwrap(),
-                                        ),
-                                    )
-                                    .context("failed to respond to login http request")?;
-                                    return Ok((
-                                        callback_params.user_id,
-                                        callback_params.access_token,
-                                    ));
-                                }
-                            }
-
-                            anyhow::bail!("didn't receive login redirect");
-                        })
-                        .await?;
-
-                    let access_token = private_key
-                        .decrypt_string(&access_token)
-                        .context("failed to decrypt access token")?;
-
-                    Ok(Credentials {
-                        user_id: user_id.parse()?,
-                        access_token,
-                    })
-                })
-                .await?;
-
-            cx.update(|cx| cx.activate(true));
-            Ok(credentials)
-        })
-    }
-
-    async fn authenticate_as_admin(
-        self: &Arc<Self>,
-        http: Arc<HttpClientWithUrl>,
-        login: String,
-        api_token: String,
-    ) -> Result<Credentials> {
-        #[derive(Serialize)]
-        struct ImpersonateUserBody {
-            github_login: String,
-        }
-
-        #[derive(Deserialize)]
-        struct ImpersonateUserResponse {
-            user_id: u64,
-            access_token: String,
-        }
-
-        let url = self.http.build_cloud_url("/internal/users/impersonate")?;
-        let request = Request::post(url.as_str())
-            .header("Content-Type", "application/json")
-            .header("Authorization", format!("Bearer {api_token}"))
-            .body(
-                serde_json::to_string(&ImpersonateUserBody {
-                    github_login: login,
-                })?
-                .into(),
-            )?;
-
-        let mut response = http.send(request).await?;
-        let mut body = String::new();
-        response.body_mut().read_to_string(&mut body).await?;
-        anyhow::ensure!(
-            response.status().is_success(),
-            "admin user request failed {} - {}",
-            response.status().as_u16(),
-            body,
-        );
-        let response: ImpersonateUserResponse = serde_json::from_str(&body)?;
-
-        Ok(Credentials {
-            user_id: response.user_id,
-            access_token: response.access_token,
-        })
-    }
-
-    pub async fn sign_out(self: &Arc<Self>, cx: &AsyncApp) {
-        self.state.write().credentials = None;
-        self.cloud_client.clear_credentials();
-        self.disconnect(cx);
-
-        if self.has_credentials(cx).await {
-            self.credentials_provider
-                .delete_credentials(cx)
-                .await
-                .log_err();
-        }
-    }
-
-    /// Requests a sign out to be performed asynchronously.
-    pub fn request_sign_out(&self) {
-        if let Some(sign_out_tx) = self.sign_out_tx.lock().clone() {
-            sign_out_tx.unbounded_send(()).ok();
-        }
-    }
-
     pub fn disconnect(self: &Arc<Self>, cx: &AsyncApp) {
         self.peer.teardown();
         self.set_status(Status::SignedOut, cx);
@@ -1744,23 +1219,6 @@ impl Client {
                 .respond_with_unhandled_message(sender_id.into(), request_id, type_name)
                 .log_err();
         }
-    }
-
-    pub fn add_message_to_client_handler(
-        self: &Arc<Client>,
-        handler: impl Fn(&MessageToClient, &mut App) + Send + Sync + 'static,
-    ) {
-        self.message_to_client_handlers
-            .lock()
-            .push(Box::new(handler));
-    }
-
-    fn handle_message_to_client(self: &Arc<Client>, message: MessageToClient, cx: &AsyncApp) {
-        cx.update(|cx| {
-            for handler in self.message_to_client_handlers.lock().iter() {
-                handler(&message, cx);
-            }
-        });
     }
 
     pub fn telemetry(&self) -> &Arc<Telemetry> {
@@ -2032,7 +1490,7 @@ mod tests {
         });
         let auth_and_connect = cx.spawn({
             let client = client.clone();
-            |cx| async move { client.connect(false, &cx).await }
+            |cx| async move { client.connect(&cx).await }
         });
         executor.run_until_parked();
         assert!(matches!(status.next().await, Some(Status::Connecting)));
@@ -2097,12 +1555,12 @@ mod tests {
             }
         });
 
-        let credentials = client.sign_in(false, &cx.to_async()).await.unwrap();
+        let credentials = client.sign_in(&cx.to_async()).await.unwrap();
         assert_eq!(*auth_count.lock(), 1);
         assert_eq!(credentials.access_token, "1");
 
         // If credentials are still valid, signing in doesn't trigger authentication.
-        let credentials = client.sign_in(false, &cx.to_async()).await.unwrap();
+        let credentials = client.sign_in(&cx.to_async()).await.unwrap();
         assert_eq!(*auth_count.lock(), 1);
         assert_eq!(credentials.access_token, "1");
 
@@ -2115,7 +1573,7 @@ mod tests {
                     .body("".into())
                     .unwrap())
             });
-        client.sign_in(false, &cx.to_async()).await.unwrap_err();
+        client.sign_in(&cx.to_async()).await.unwrap_err();
         assert_eq!(*auth_count.lock(), 1);
 
         // If credentials became invalid, signing in triggers authentication.
@@ -2135,9 +1593,26 @@ mod tests {
                         .unwrap())
                 }
             });
-        let credentials = client.sign_in(false, &cx.to_async()).await.unwrap();
+        let credentials = client.sign_in(&cx.to_async()).await.unwrap();
         assert_eq!(*auth_count.lock(), 2);
         assert_eq!(credentials.access_token, "2");
+    }
+
+    #[gpui::test]
+    async fn test_signing_in_is_not_supported(cx: &mut TestAppContext) {
+        init_test(cx);
+        let client = cx.update(|cx| {
+            Client::new(
+                Arc::new(FakeSystemClock::new()),
+                FakeHttpClient::with_404_response(),
+                cx,
+            )
+        });
+
+        let error = client.sign_in(&cx.to_async()).await.unwrap_err();
+        assert_eq!(error.to_string(), "signing in is not supported");
+        assert_eq!(client.user_id(), None);
+        assert_eq!(cx.opened_url(), None);
     }
 
     #[gpui::test]
@@ -2161,7 +1636,7 @@ mod tests {
         });
 
         // Sign in once so that the credentials are cached on the client.
-        client.sign_in(false, &cx.to_async()).await.unwrap();
+        client.sign_in(&cx.to_async()).await.unwrap();
 
         // Simulate a transport-level failure (DNS/TCP/TLS/timeout) where the
         // request never receives a response while validating cached credentials.
@@ -2171,7 +1646,7 @@ mod tests {
                 Err(anyhow!("connection reset by peer").context("boom"))
             });
 
-        let error = client.sign_in(false, &cx.to_async()).await.unwrap_err();
+        let error = client.sign_in(&cx.to_async()).await.unwrap_err();
 
         assert_eq!(
             format!("{error:#}"),
@@ -2211,13 +1686,13 @@ mod tests {
 
         let _authenticate = cx.spawn({
             let client = client.clone();
-            move |cx| async move { client.connect(false, &cx).await }
+            move |cx| async move { client.connect(&cx).await }
         });
         executor.run_until_parked();
         assert_eq!(*auth_count.lock(), 1);
         assert_eq!(*dropped_auth_count.lock(), 0);
 
-        let _authenticate = cx.spawn(|cx| async move { client.connect(false, &cx).await });
+        let _authenticate = cx.spawn(|cx| async move { client.connect(&cx).await });
         executor.run_until_parked();
         assert_eq!(*auth_count.lock(), 2);
         assert_eq!(*dropped_auth_count.lock(), 1);

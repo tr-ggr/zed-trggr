@@ -43,7 +43,6 @@
 
 # Account & Billing
 
-- [Authenticate](./authentication.md)
 - [Plans & Pricing](./account/plans-and-pricing.md)
 - [Billing](./account/billing.md)
 

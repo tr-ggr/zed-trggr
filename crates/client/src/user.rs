@@ -1,7 +1,6 @@
 use super::{Client, Status, TypedEnvelope, proto};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Utc};
-use cloud_api_client::websocket_protocol::MessageToClient;
 use cloud_api_client::{
     GetAuthenticatedUserResponse, KnownOrUnknown, Organization, OrganizationId, Plan, PlanInfo,
     UpdateSystemSettingsBody,
@@ -115,7 +114,6 @@ pub struct UserStore {
     client: Weak<Client>,
     _maintain_contacts: Task<()>,
     _maintain_current_user: Task<Result<()>>,
-    _handle_sign_out: Task<()>,
     weak_self: WeakEntity<Self>,
 }
 
@@ -147,18 +145,11 @@ enum UpdateContacts {
 impl UserStore {
     pub fn new(client: Arc<Client>, cx: &Context<Self>) -> Self {
         let (mut current_user_tx, current_user_rx) = watch::channel();
-        let (sign_out_tx, mut sign_out_rx) = mpsc::unbounded();
         let (update_contacts_tx, mut update_contacts_rx) = mpsc::unbounded();
         let rpc_subscriptions = vec![
             client.add_message_handler(cx.weak_entity(), Self::handle_update_contacts),
             client.add_message_handler(cx.weak_entity(), Self::handle_show_contacts),
         ];
-
-        client.sign_out_tx.lock().replace(sign_out_tx);
-        client.add_message_to_client_handler({
-            let this = cx.weak_entity();
-            move |message, cx| Self::handle_message_to_client(this.clone(), message, cx)
-        });
 
         Self {
             users: Default::default(),
@@ -264,19 +255,6 @@ impl UserStore {
                     }
                 }
                 Ok(())
-            }),
-            _handle_sign_out: cx.spawn(async move |this, cx| {
-                while let Some(()) = sign_out_rx.next().await {
-                    let Some(client) = this
-                        .read_with(cx, |this, _cx| this.client.upgrade())
-                        .ok()
-                        .flatten()
-                    else {
-                        break;
-                    };
-
-                    client.sign_out(cx).await;
-                }
             }),
             pending_contact_requests: Default::default(),
             weak_self: cx.weak_entity(),
@@ -839,36 +817,6 @@ impl UserStore {
         }) {
             cx.emit(Event::OrganizationChanged);
         }
-    }
-
-    fn handle_message_to_client(this: WeakEntity<Self>, message: &MessageToClient, cx: &App) {
-        match message {
-            MessageToClient::UserUpdated => {}
-            MessageToClient::NotificationsUpdated | MessageToClient::SettingsUpdated => return,
-        }
-
-        cx.spawn(async move |cx| {
-            let (cloud_client, system_id) = cx
-                .update(|cx| {
-                    this.read_with(cx, |this, _cx| {
-                        this.client.upgrade().map(|client| {
-                            let system_id = client.telemetry().system_id().map(|id| id.to_string());
-                            (client.cloud_client(), system_id)
-                        })
-                    })
-                })?
-                .ok_or(anyhow::anyhow!("Failed to get Cloud client"))?;
-
-            let response = cloud_client.get_authenticated_user(system_id).await?;
-            cx.update(|cx| {
-                this.update(cx, |this, cx| {
-                    this.update_authenticated_user(response, cx);
-                })
-            })?;
-
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
     }
 
     pub fn watch_current_user(&self) -> watch::Receiver<Option<Arc<User>>> {

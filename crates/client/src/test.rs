@@ -142,7 +142,7 @@ impl FakeServer {
             });
 
         client
-            .connect(false, &cx.to_async())
+            .connect(&cx.to_async())
             .await
             .into_response()
             .unwrap();
