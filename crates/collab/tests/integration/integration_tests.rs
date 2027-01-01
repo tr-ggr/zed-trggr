@@ -1857,7 +1857,7 @@ async fn assert_lsp_log_streams_reconnect(
             (&host, &mut *cx_host, &guest, &mut *cx_guest)
         };
         first
-            .connect(false, &first_context.to_async())
+            .connect(&first_context.to_async())
             .await
             .into_response()
             .expect("first peer should reconnect without losing room membership");
@@ -1883,7 +1883,7 @@ async fn assert_lsp_log_streams_reconnect(
             });
         }
         second
-            .connect(false, &second_context.to_async())
+            .connect(&second_context.to_async())
             .await
             .into_response()
             .expect("second peer should reconnect without losing room membership");
