@@ -2674,6 +2674,7 @@ mod tests {
     };
     use extension::ExtensionHostProxy;
     use fs::FakeFs;
+    use futures::FutureExt as _;
     use gpui::{
         Action, AnyWindowHandle, App, AssetSource, BorrowAppContext, MenuItem, Modifiers,
         TestAppContext, UpdateGlobal, VisualTestContext, WindowHandle, actions, point, px,
