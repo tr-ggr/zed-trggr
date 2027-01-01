@@ -575,6 +575,11 @@ impl TerminalPanel {
             colors.drop_target_background,
         );
         let is_active = pane == self.active_pane();
+        let actions_background = colors.panel_background.blend(if is_active {
+            selected_background
+        } else {
+            hover_background
+        });
         let is_narrow = self.tabs_width < TABS_WIDTH_MIDPOINT;
         let is_split = split_mark.is_some();
         let row_id = pane.entity_id();
@@ -667,9 +672,14 @@ impl TerminalPanel {
                     .child(content),
             )
             .when(!is_narrow, |row| {
+                // Drawn over the title, so that the hidden buttons don't take its space.
                 row.child(
                     h_flex()
-                        .flex_none()
+                        .absolute()
+                        .right_0()
+                        .h_full()
+                        .px_1()
+                        .bg(actions_background)
                         .visible_on_hover(group_name)
                         .child(
                             IconButton::new("split", IconName::Split)

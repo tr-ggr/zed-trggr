@@ -11636,7 +11636,7 @@ pub enum WorkspaceMatching {
     MatchSubdirectory,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct OpenOptions {
     pub visible: Option<OpenVisible>,
     pub focus: Option<bool>,
@@ -11646,21 +11646,6 @@ pub struct OpenOptions {
     pub open_mode: OpenMode,
     pub env: Option<HashMap<String, String>>,
     pub open_in_dev_container: bool,
-}
-
-impl Default for OpenOptions {
-    fn default() -> Self {
-        Self {
-            visible: None,
-            focus: None,
-            workspace_matching: WorkspaceMatching::default(),
-            wait: false,
-            requesting_window: None,
-            open_mode: OpenMode::default(),
-            env: None,
-            open_in_dev_container: false,
-        }
-    }
 }
 
 impl OpenOptions {
