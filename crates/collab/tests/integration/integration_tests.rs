@@ -1289,7 +1289,7 @@ async fn test_calls_on_multiple_connections(
     client_b1.disconnect(&cx_b1.to_async());
     executor.advance_clock(RECEIVE_TIMEOUT);
     client_b1
-        .connect(false, &cx_b1.to_async())
+        .connect(&cx_b1.to_async())
         .await
         .into_response()
         .unwrap();
@@ -1857,7 +1857,7 @@ async fn assert_lsp_log_streams_reconnect(
             (&host, &mut *cx_host, &guest, &mut *cx_guest)
         };
         first
-            .connect(false, &first_context.to_async())
+            .connect(&first_context.to_async())
             .await
             .into_response()
             .expect("first peer should reconnect without losing room membership");
@@ -1883,7 +1883,7 @@ async fn assert_lsp_log_streams_reconnect(
             });
         }
         second
-            .connect(false, &second_context.to_async())
+            .connect(&second_context.to_async())
             .await
             .into_response()
             .expect("second peer should reconnect without losing room membership");
@@ -1920,7 +1920,7 @@ async fn assert_lsp_log_streams_reconnect(
         assert!(!guest.status().borrow().is_connected());
         server.allow_connections();
         guest
-            .connect(false, &cx_guest.to_async())
+            .connect(&cx_guest.to_async())
             .await
             .into_response()
             .expect("guest should reconnect without losing room membership");
@@ -2285,7 +2285,7 @@ async fn test_project_reconnect(
     // Client A reconnects. Their project is re-shared, and client B re-joins it.
     server.allow_connections();
     client_a
-        .connect(false, &cx_a.to_async())
+        .connect(&cx_a.to_async())
         .await
         .into_response()
         .unwrap();
@@ -2403,7 +2403,7 @@ async fn test_project_reconnect(
     // Client B reconnects. They re-join the room and the remaining shared project.
     server.allow_connections();
     client_b
-        .connect(false, &cx_b.to_async())
+        .connect(&cx_b.to_async())
         .await
         .into_response()
         .unwrap();
@@ -4518,7 +4518,7 @@ async fn test_local_settings_after_host_adds_worktree_and_reconnects(
 
     server.allow_connections();
     client_a
-        .connect(false, &cx_a.to_async())
+        .connect(&cx_a.to_async())
         .await
         .into_response()
         .unwrap();
@@ -7090,7 +7090,7 @@ async fn test_contacts(
 
     server.allow_connections();
     client_c
-        .connect(false, &cx_c.to_async())
+        .connect(&cx_c.to_async())
         .await
         .into_response()
         .unwrap();
@@ -7621,7 +7621,7 @@ async fn test_contact_requests(
         client.disconnect(&cx.to_async());
         client.clear_contacts(cx).await;
         client
-            .connect(false, &cx.to_async())
+            .connect(&cx.to_async())
             .await
             .into_response()
             .unwrap();

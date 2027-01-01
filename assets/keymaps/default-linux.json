@@ -11,7 +11,6 @@
       "ctrl-n": "menu::SelectNext",
       "tab": "menu::SelectNext",
       "down": "menu::SelectNext",
-      "ctrl-p": "menu::SelectPrevious",
       "shift-tab": "menu::SelectPrevious",
       "up": "menu::SelectPrevious",
       "enter": "menu::Confirm",
@@ -36,6 +35,13 @@
       "f4": "debugger::Start",
       "ctrl-alt-l": "lsp_tool::ToggleMenu",
       "ctrl-alt-shift-s": "workspace::ToggleWorktreeSecurity",
+    },
+  },
+  {
+    // Scoped to pickers so that `ctrl-p` opens the file finder from panels and other lists.
+    "context": "Picker || (Picker > Editor)",
+    "bindings": {
+      "ctrl-p": "menu::SelectPrevious",
     },
   },
   {
@@ -615,7 +621,6 @@
   {
     "context": "Editor && (showing_code_actions || showing_completions)",
     "bindings": {
-      "ctrl-p": "editor::ContextMenuPrevious",
       "up": "editor::ContextMenuPrevious",
       "ctrl-n": "editor::ContextMenuNext",
       "down": "editor::ContextMenuNext",
@@ -661,12 +666,6 @@
       "ctrl-alt-shift-p": "dev::ToggleFpsOverlay",
       // Clears the frame-time overlay's statistics, except the total frame count.
       "ctrl-alt-shift-o": "dev::ResetFrameOverlayStats",
-    },
-  },
-  {
-    "context": "!Terminal",
-    "bindings": {
-      "ctrl-shift-c": "collab_panel::ToggleFocus",
     },
   },
   {
@@ -917,28 +916,6 @@
     },
   },
   {
-    "context": "CollabPanel && not_editing",
-    "bindings": {
-      "ctrl-backspace": "collab_panel::Remove",
-      "space": "menu::Confirm",
-    },
-  },
-  {
-    "context": "CollabPanel",
-    "bindings": {
-      "alt-up": "collab_panel::MoveChannelUp",
-      "alt-down": "collab_panel::MoveChannelDown",
-      "alt-enter": "collab_panel::OpenSelectedChannelNotes",
-      "shift-enter": "collab_panel::ToggleSelectedChannelFavorite",
-    },
-  },
-  {
-    "context": "(CollabPanel && editing) > Editor",
-    "bindings": {
-      "space": "collab_panel::InsertSpace",
-    },
-  },
-  {
     "context": "ChannelModal",
     "bindings": {
       "tab": "channel_modal::ToggleMode",
@@ -1056,7 +1033,6 @@
       "ctrl-backspace": ["terminal::SendKeystroke", "ctrl-w"],
       "ctrl-shift-a": "editor::SelectAll",
       "find": "buffer_search::Deploy",
-      "ctrl-shift-f": "buffer_search::Deploy",
       "ctrl-shift-l": "terminal::Clear",
       "ctrl-shift-w": "pane::CloseActiveItem",
       "up": ["terminal::SendKeystroke", "up"],
@@ -1076,6 +1052,13 @@
       "ctrl-alt-r": "terminal::RerunTask",
       "alt-t": "terminal::RerunTask",
       "ctrl-shift-5": "pane::SplitRight",
+    },
+  },
+  {
+    // Full-screen programs such as `less` and `vim` keep `ctrl-f` for paging.
+    "context": "Terminal && screen == normal",
+    "bindings": {
+      "ctrl-f": "buffer_search::Deploy",
     },
   },
   {
@@ -1173,8 +1156,6 @@
       "ctrl--": ["zed::DecreaseUiFontSize", { "persist": false }],
       "ctrl-0": ["zed::ResetUiFontSize", { "persist": false }],
       "ctrl-enter": "onboarding::Finish",
-      "alt-shift-l": "onboarding::SignIn",
-      "alt-shift-a": "onboarding::OpenAccount",
     },
   },
   {

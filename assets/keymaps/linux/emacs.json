@@ -6,6 +6,7 @@
   {
     "bindings": {
       "ctrl-g": "menu::Cancel",
+      "ctrl-p": "menu::SelectPrevious",
     },
   },
   {
@@ -184,6 +185,7 @@
       // "ctrl-x": ["terminal::SendKeystroke", "ctrl-x"],
       // "ctrl-n": ["terminal::SendKeystroke", "ctrl-n"],
       // ...
+      "ctrl-f": ["terminal::SendKeystroke", "ctrl-f"], // forward-char
       "ctrl-x ctrl-c": null, // save-buffers-kill-terminal
       "ctrl-x ctrl-f": null, // find-file
       "ctrl-x ctrl-s": null, // save-buffer

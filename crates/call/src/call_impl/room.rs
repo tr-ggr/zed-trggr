@@ -276,7 +276,7 @@ impl Room {
     }
 
     pub fn mute_on_join(cx: &App) -> bool {
-        CallSettings::get_global(cx).mute_on_join || client::IMPERSONATE_LOGIN.is_some()
+        CallSettings::get_global(cx).mute_on_join
     }
 
     fn from_join_response(

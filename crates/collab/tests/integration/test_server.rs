@@ -355,7 +355,6 @@ impl TestServer {
         cx.update(|cx| {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             Project::init(&client, cx);
-            client::init(&client, cx);
             editor::init(cx);
             workspace::init(app_state.clone(), cx);
             call::init(client.clone(), user_store.clone(), cx);
@@ -368,7 +367,7 @@ impl TestServer {
         });
 
         client
-            .connect(false, &cx.to_async())
+            .connect(&cx.to_async())
             .await
             .into_response()
             .unwrap();

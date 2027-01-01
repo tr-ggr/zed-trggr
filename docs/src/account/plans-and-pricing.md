@@ -7,7 +7,7 @@ description: Compare Zed's Free and Business plans and what each one includes.
 
 For costs and more information on pricing, visit [Zed's pricing page](https://zed.dev/pricing).
 
-Zed works without a subscription. No [authentication](../authentication.md) is required for the editor itself.
+Zed works without a subscription or an account.
 
 ## Plans {#plans}
 

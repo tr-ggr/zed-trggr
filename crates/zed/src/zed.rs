@@ -19,7 +19,6 @@ pub use app_menus::*;
 use assets::Assets;
 
 use breadcrumbs::Breadcrumbs;
-use client::zed_urls;
 use collections::VecDeque;
 use debugger_ui::debugger_panel::DebugPanel;
 use editor::{Editor, MultiBuffer};
@@ -102,8 +101,8 @@ use workspace::{
 use workspace::{CloseProject, CloseWindow, RestoreBanner, with_active_or_new_workspace};
 use workspace::{Pane, notifications::DetachAndPromptErr};
 use zed_actions::{
-    About, GetMerch, OpenAccountSettings, OpenBrowser, OpenDocs, OpenProjectTasks,
-    OpenServerSettings, OpenSettingsFile, OpenStatusPage, OpenZedUrl, Quit,
+    About, GetMerch, OpenBrowser, OpenDocs, OpenProjectTasks, OpenServerSettings, OpenSettingsFile,
+    OpenStatusPage, OpenZedUrl, Quit,
 };
 
 const DOCS_URL: &str = "https://zed.dev/docs/";
@@ -257,11 +256,6 @@ pub fn init(cx: &mut App) {
                 window,
                 cx,
             );
-        });
-    })
-    .on_action(|_: &OpenAccountSettings, cx| {
-        with_active_or_new_workspace(cx, |_, _, cx| {
-            cx.open_url(&zed_urls::account_url(cx));
         });
     })
     .on_action(|_: &OpenTasks, cx| {
@@ -707,8 +701,6 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let outline_panel = OutlinePanel::load(workspace_handle.clone(), cx.clone());
         let terminal_panel = TerminalPanel::load(workspace_handle.clone(), cx.clone());
         let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
-        let channels_panel =
-            collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone());
         let debug_panel = DebugPanel::load(workspace_handle.clone(), cx);
 
         async fn add_panel_when_ready(
@@ -731,7 +723,6 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(outline_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(terminal_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
-            add_panel_when_ready(channels_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
         );
 
@@ -1154,14 +1145,6 @@ fn register_actions(
              window: &mut Window,
              cx: &mut Context<Workspace>| {
                 workspace.toggle_panel_focus::<OutlinePanel>(window, cx);
-            },
-        )
-        .register_action(
-            |workspace: &mut Workspace,
-             _: &collab_ui::collab_panel::ToggleFocus,
-             window: &mut Window,
-             cx: &mut Context<Workspace>| {
-                workspace.toggle_panel_focus::<collab_ui::collab_panel::CollabPanel>(window, cx);
             },
         )
         .register_action(
@@ -5652,7 +5635,6 @@ mod tests {
             let app_state = AppState::test(cx);
 
             theme_settings::init(theme::LoadThemes::JustBase, cx);
-            client::init(&app_state.client, cx);
             workspace::init(app_state.clone(), cx);
             onboarding::init(cx);
             app_state
@@ -5845,6 +5827,169 @@ mod tests {
                     bound_action("ctrl-w shift-l", &editor, cx),
                     Some("test_only::ActionA")
                 );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn test_vscode_navigation_shortcuts_resolve_wherever_focus_is(cx: &mut TestAppContext) {
+        init_keymap_test(cx);
+
+        for default_keymap in ["keymaps/default-linux.json", "keymaps/default-windows.json"] {
+            let mut bindings_for = |keystroke: &str, context_stack: &str| {
+                base_keymap_bindings_for(
+                    default_keymap,
+                    "keymaps/linux/vscode.json",
+                    keystroke,
+                    context_stack,
+                    cx,
+                )
+            };
+
+            for context_stack in [
+                "Workspace > Pane > Editor mode=full",
+                "Workspace > Pane > Editor mode=full menu showing_completions",
+                "Workspace > Pane > Terminal screen=normal",
+                "Workspace > Dock > ProjectPanel menu not_editing",
+                "Workspace > Dock > OutlinePanel menu not_editing",
+                "Workspace > Dock > GitPanel menu ChangesList",
+                "Workspace > Dock > TerminalPanel > TerminalTabs menu",
+                "Workspace > Dock > TerminalPanel > Pane > Terminal screen=normal",
+            ] {
+                assert_eq!(
+                    bindings_for("ctrl-p", context_stack)
+                        .first()
+                        .map(String::as_str),
+                    Some("file_finder::Toggle"),
+                    "ctrl-p with {default_keymap} in {context_stack}"
+                );
+                assert_eq!(
+                    bindings_for("ctrl-shift-p", context_stack)
+                        .first()
+                        .map(String::as_str),
+                    Some("command_palette::Toggle"),
+                    "ctrl-shift-p with {default_keymap} in {context_stack}"
+                );
+                // `project_search::ToggleFocus` is only handled inside of a project search.
+                assert_eq!(
+                    bindings_for("ctrl-shift-f", context_stack)
+                        .iter()
+                        .map(String::as_str)
+                        .find(|action| *action != "project_search::ToggleFocus"),
+                    Some("pane::DeploySearch"),
+                    "ctrl-shift-f with {default_keymap} in {context_stack}"
+                );
+            }
+
+            assert_eq!(
+                bindings_for("ctrl-p", "Workspace > CommandPalette > Picker > Editor")
+                    .first()
+                    .map(String::as_str),
+                Some("menu::SelectPrevious")
+            );
+            assert_eq!(
+                bindings_for("ctrl-f", "Workspace > Pane > Terminal screen=normal"),
+                ["buffer_search::Deploy"]
+            );
+            assert!(bindings_for("ctrl-f", "Workspace > Pane > Terminal screen=alt").is_empty());
+        }
+
+        assert_eq!(
+            base_keymap_bindings_for(
+                "keymaps/default-linux.json",
+                "keymaps/vim.json",
+                "ctrl-p",
+                "Workspace > Pane > Editor mode=full vim_mode=insert showing_completions",
+                cx,
+            )
+            .first()
+            .map(String::as_str),
+            Some("editor::ContextMenuPrevious")
+        );
+    }
+
+    #[gpui::test]
+    async fn test_vscode_navigation_shortcuts_from_editor_and_panel(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| {
+            file_finder::init(cx);
+            load_default_keymap(cx);
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "a.txt": "hello" }))
+            .await;
+        cx.update(|cx| {
+            open_paths(
+                &[
+                    PathBuf::from(path!("/root")),
+                    PathBuf::from(path!("/root/a.txt")),
+                ],
+                app_state,
+                OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+
+        let window = cx.update(|cx| cx.windows()[0].downcast::<MultiWorkspace>().unwrap());
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+        for focus_project_panel in [false, true] {
+            let focus = |cx: &mut VisualTestContext| {
+                workspace.update_in(cx, |workspace, window, cx| {
+                    if focus_project_panel {
+                        workspace
+                            .focus_panel::<ProjectPanel>(window, cx)
+                            .expect("project panel should be loaded");
+                    } else {
+                        workspace.focus_center_pane(window, cx);
+                    }
+                });
+                cx.run_until_parked();
+            };
+
+            focus(cx);
+            cx.simulate_keystrokes("secondary-p");
+            workspace.update(cx, |workspace, cx| {
+                assert!(
+                    workspace
+                        .active_modal::<file_finder::FileFinder>(cx)
+                        .is_some(),
+                    "focus_project_panel: {focus_project_panel}"
+                );
+            });
+            cx.simulate_keystrokes("escape");
+
+            focus(cx);
+            cx.simulate_keystrokes("secondary-shift-p");
+            workspace.update(cx, |workspace, cx| {
+                assert!(
+                    workspace
+                        .active_modal::<command_palette::CommandPalette>(cx)
+                        .is_some(),
+                    "focus_project_panel: {focus_project_panel}"
+                );
+            });
+            cx.simulate_keystrokes("escape");
+
+            focus(cx);
+            cx.simulate_keystrokes("secondary-shift-f");
+            cx.simulate_input("hello");
+            workspace.update_in(cx, |workspace, window, cx| {
+                let search = workspace
+                    .active_item_as::<search::ProjectSearchView>(cx)
+                    .expect("project search should be open");
+                assert_eq!(search.read(cx).search_query_text(cx), "hello");
+                workspace.active_pane().update(cx, |pane, cx| {
+                    pane.remove_item(search.entity_id(), false, false, window, cx);
+                });
             });
         }
     }
@@ -6240,7 +6385,6 @@ mod tests {
                 "call_hierarchy",
                 "channel_modal",
                 "cli",
-                "client",
                 "collab",
                 "collab_panel",
                 "command_palette",
