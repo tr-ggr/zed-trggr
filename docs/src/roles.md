@@ -14,7 +14,6 @@ Every member of an organization is assigned one of four roles:
 
 | Capability                                                                        | Owner | Admin | Billing Manager | Member |
 | --------------------------------------------------------------------------------- | ----- | ----- | --------------- | ------ |
-| Use hosted AI and Edit Predictions through Business                               | Yes   | Yes   | No              | Yes    |
 | View organization members                                                         | Yes   | Yes   | Yes             | Yes    |
 | Invite members                                                                    | Yes   | Yes   | No              | No     |
 | Change non-owner member roles                                                     | Yes   | Yes   | No              | No     |
@@ -34,7 +33,6 @@ An owner has full control over the organization, including:
 - Manage billing, payment methods, and invoices
 - Configure data-sharing policies
 - Disable Zed's collaborative features
-- Control whether members can use Zed-hosted models and Zed's edit predictions
 - Transfer ownership to another member
 
 ### Admin {#role-admin}
@@ -53,11 +51,9 @@ member access and organization settings.
 Billing Managers can view subscription usage, update billing details and tax ID
 information, update payment methods, and access invoice history.
 
-This role does not count toward paid Business seats. It also does not include
-Zed-hosted AI models or Edit Predictions through the Business subscription.
-Billing Managers cannot invite or remove members, change member roles, configure
-organization settings or data controls, cancel the subscription, or transfer
-ownership.
+This role does not count toward paid Business seats. Billing Managers cannot
+invite or remove members, change member roles, configure organization settings
+or data controls, cancel the subscription, or transfer ownership.
 
 ### Member {#role-member}
 

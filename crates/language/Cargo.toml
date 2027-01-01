@@ -58,7 +58,6 @@ semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
-shellexpand.workspace = true
 smallvec.workspace = true
 streaming-iterator.workspace = true
 strsim.workspace = true
@@ -108,7 +107,6 @@ unindent.workspace = true
 util = { workspace = true, features = ["test-support"] }
 zlog.workspace = true
 criterion.workspace = true
-theme_settings.workspace = true
 
 [[bench]]
 name = "highlight_map"

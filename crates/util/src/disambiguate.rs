@@ -154,7 +154,7 @@ mod tests {
     fn test_duplicate_paths_from_multiple_groups() {
         use std::path::Path;
 
-        // Simulates the sidebar scenario: a path like /Users/rtfeldman/code/zed
+        // A path like /Users/rtfeldman/code/zed
         // appears in two project groups (e.g. "zed" alone and "zed, roc").
         // After deduplication, only unique paths should be disambiguated.
         //

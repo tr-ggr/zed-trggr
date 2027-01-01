@@ -239,7 +239,6 @@ pub(crate) fn request_resource_approval(
                     let project = project.read(cx);
                     project.lsp_store().entity_id() == source
                         || project.environment().entity_id() == source
-                        || project.agent_server_store().entity_id() == source
                         || project.dap_store().entity_id() == source
                         || project
                             .lsp_store()
@@ -1865,7 +1864,7 @@ pub mod simple_message_notification {
             struct UpdateRequiredError;
             impl WorkspaceError for UpdateRequiredError {
                 fn primary_message(&self) -> SharedString {
-                    "An update is required to continue using Zed AI.".into()
+                    "An update is required to continue collaborating.".into()
                 }
                 fn severity(&self) -> ErrorSeverity {
                     ErrorSeverity::Critical
@@ -2277,7 +2276,6 @@ mod tests {
                 originating_project.entity_id(),
                 project.lsp_store().entity_id(),
                 project.environment().entity_id(),
-                project.agent_server_store().entity_id(),
                 project.dap_store().entity_id(),
             ]
         });

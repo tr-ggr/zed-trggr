@@ -12,7 +12,7 @@ pub struct IpcHandshake {
 }
 
 /// Controls how CLI paths are opened — whether to reuse existing windows,
-/// create new ones, or add to the sidebar.
+/// create new ones, or replace the project in one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum OpenBehavior {
@@ -27,12 +27,12 @@ pub enum OpenBehavior {
     /// Match broadly including subdirectories, and fall back to any existing
     /// window if no worktree matched. Corresponds to `zed -a`.
     Add,
-    /// Open directories as a new workspace in the current Zed window's sidebar.
-    /// Reuse existing windows for files in open worktrees.
+    /// Reuse existing windows for projects that are already open and for files.
+    /// Open other directories in a new window.
     /// Corresponds to `zed -e`.
     ExistingWindow,
     /// New window for directories, reuse existing window for files in open
-    /// worktrees. The classic pre-sidebar behavior.
+    /// worktrees. The classic behavior.
     /// Corresponds to `zed --classic`.
     Classic,
     /// Replace the content of an existing window with a new workspace.
@@ -46,7 +46,7 @@ pub enum OpenBehavior {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CliBehaviorSetting {
-    /// Open directories as a new workspace in the current Zed window's sidebar.
+    /// Reuse an existing window for projects that are already open and for files.
     ExistingWindow,
     /// Open paths in a new window unless they are subpaths of an existing project.
     NewWindow,

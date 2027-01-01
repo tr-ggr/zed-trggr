@@ -66,19 +66,7 @@ If you would like to use distinct themes for light mode/dark mode that can be se
     "line_height": "standard",
   },
 
-  // Controls the font family and size for agent responses in the agent panel.
-  // If not specified, they fall back to the UI font family and size.
-  "agent_ui_font_family": "Inter",
-  "agent_ui_font_size": 15,
-  // Controls the font family and size for the agent panel's message editor
-  // and user messages.
-  // If not specified, the font family falls back to the buffer font family.
-  "agent_buffer_font_family": "Berkeley Mono",
-  // Controls the font size for the agent panel's message editor, user message,
-  // and any other snippet of code.
-  "agent_buffer_font_size": 12,
-
-  // Controls the font family for Mermaid diagrams in the agent panel and
+  // Controls the font family for Mermaid diagrams in the
   // markdown preview. If not specified, it falls back to the UI font family.
   "mermaid_font_family": "Inter",
 
@@ -130,7 +118,6 @@ To disable this behavior use:
   // "collaboration_panel": {"button": false },
   // "git_panel": {"button": false },
 
-  // "agent": {"button": false },
   // "debugger": {"button": false },
   // "diagnostics": {"button": false },
   // "search": {"button": false },
@@ -282,7 +269,6 @@ TBD: Centered layout related settings
     "breadcrumbs": true, // Whether to show breadcrumbs.
     "quick_actions": true, // Whether to show quick action buttons.
     "selections_menu": true, // Whether to show the Selections menu
-    "agent_review": true, // Whether to show agent review buttons
     "code_actions": false // Whether to show code action buttons
   }
 ```
@@ -429,15 +415,6 @@ TBD: Centered layout related settings
   "colorize_brackets": true,
 ```
 
-### Edit Predictions {#editor-ai}
-
-```json [settings]
-  "edit_predictions": {
-    "mode": "eager"                  // Automatically show (eager) or hold-alt (subtle)
-  },
-  "show_edit_predictions": true     // Show/hide predictions in editor
-```
-
 ### Editor Inlay Hints
 
 ```json [settings]
@@ -525,34 +502,6 @@ TBD: Centered layout related settings
     "hide_hidden": false
   }
 ```
-
-## Agent Panel
-
-```json [settings]
-{
-  "agent": {
-    "enabled": true, // Enable/disable the agent
-    "button": true, // Show/hide the icon in the status bar
-    "dock": "right", // Where to dock: left, right, bottom
-    "flexible": true, // Use proportional sizing (left/right docked)
-    "default_width": 640, // Fixed width when flexible is false
-    "default_height": 320 // Default height (bottom docked)
-  },
-  // Controls the font family and size for agent responses in the agent panel.
-  // If not specified, they fall back to the UI font family and size.
-  "agent_ui_font_family": "Inter",
-  "agent_ui_font_size": 15,
-  // Controls the font family and size for the agent panel's message editor
-  // and user messages.
-  // If not specified, the font family falls back to the buffer font family.
-  "agent_buffer_font_family": "Berkeley Mono",
-  "agent_buffer_font_size": 12
-}
-```
-
-When `agent.flexible` is enabled, `agent.default_width` does not control the panel width. Double-clicking the panel’s outer resize handle restores the default proportion. Set `agent.flexible` to `false` to use `agent.default_width` as the reset width.
-
-See [Zed AI Documentation](./ai/overview.md) for additional non-visual AI settings.
 
 ## Terminal Panel
 

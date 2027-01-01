@@ -1949,7 +1949,6 @@ fn pane_summaries(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> 
             .map(|pane| {
                 let leader = match workspace.leader_for_pane(pane) {
                     Some(CollaboratorId::PeerId(peer_id)) => Some(peer_id),
-                    Some(CollaboratorId::Agent) => unimplemented!(),
                     None => None,
                 };
                 let active = pane == active_pane;
@@ -2526,7 +2525,9 @@ async fn test_active_multi_workspace_determines_follower_view(
         .update(cx_a, |multi_workspace, window, cx| {
             let workspace =
                 cx.new(|cx| Workspace::new(None, project_a.clone(), app_state, window, cx));
+            multi_workspace.retain_active_workspace(cx);
             multi_workspace.activate(workspace.clone(), None, window, cx);
+            multi_workspace.retain_active_workspace(cx);
             workspace
         })
         .unwrap();

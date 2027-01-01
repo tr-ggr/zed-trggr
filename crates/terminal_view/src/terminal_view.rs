@@ -3,8 +3,8 @@ pub mod terminal_element;
 pub mod terminal_panel;
 mod terminal_path_like_target;
 pub mod terminal_scrollbar;
+mod terminal_tabs;
 
-use agent_settings::AgentSettings;
 use editor::{
     Editor, EditorSettings, actions::SelectAll, blink_manager::BlinkManager,
     ui_scrollbar_settings_from_raw,
@@ -59,7 +59,6 @@ use workspace::{
         Direction, SearchEvent, SearchOptions, SearchToken, SearchableItem, SearchableItemHandle,
     },
 };
-use zed_actions::agent::AddSelectionToThread;
 
 struct ImeState {
     marked_text: String,
@@ -348,7 +347,7 @@ impl TerminalView {
     /// Explicitly override whether workspace-specific context menu actions (e.g. creating or
     /// closing terminal tabs) are shown.
     ///
-    /// This lets hosts that aren't workspace panes (such as the agent panel) hide these
+    /// This lets hosts that aren't workspace panes hide these
     /// actions without `terminal_view` needing to know about those hosts. When never called,
     /// visibility is derived from the terminal's `mode`.
     pub fn set_show_workspace_actions(&mut self, show: bool, cx: &mut Context<Self>) {
@@ -555,7 +554,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let context_menu = ContextMenu::build(window, cx, |menu, _, cx| {
+        let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
             menu.context(self.focus_handle.clone())
                 .when(self.shows_workspace_actions(), |menu| {
                     menu.action("New Terminal", Box::new(NewTerminal::default()))
@@ -581,16 +580,6 @@ impl TerminalView {
                 .when(
                     !self.read_only && !matches!(self.mode, TerminalMode::Embedded { .. }),
                     |menu| menu.action("Clear", Box::new(Clear)),
-                )
-                .when(
-                    has_selection
-                        && self.shows_workspace_actions()
-                        && !matches!(self.mode, TerminalMode::Embedded { .. })
-                        && AgentSettings::try_get(cx).is_some_and(|settings| settings.enabled(cx)),
-                    |menu| {
-                        menu.separator()
-                            .action("Add to Agent Thread", Box::new(AddSelectionToThread))
-                    },
                 )
                 .when(self.shows_workspace_actions(), |menu| {
                     menu.separator().action(
@@ -860,7 +849,7 @@ impl TerminalView {
     }
 
     pub fn should_show_cursor(&self, focused: bool, cx: &mut Context<Self>) -> bool {
-        // Hide cursor when in embedded mode and not focused (read-only output like Agent panel)
+        // Hide cursor when in embedded mode and not focused (read-only output)
         if let TerminalMode::Embedded { .. } = &self.mode {
             if !focused {
                 return false;
@@ -1103,6 +1092,53 @@ impl TerminalView {
         self._terminal_subscriptions =
             subscribe_for_terminal_events(&terminal, self.workspace.clone(), window, cx);
         self.terminal = terminal;
+    }
+
+    pub(crate) fn render_tab_icon(&self, cx: &App) -> AnyElement {
+        let terminal = self.terminal().read(cx);
+        let (icon, icon_color, rerun_button) = match terminal.task() {
+            Some(terminal_task) => match &terminal_task.status {
+                TaskStatus::Running => (
+                    IconName::PlayFilled,
+                    Color::Disabled,
+                    self.rerun_button(terminal_task),
+                ),
+                TaskStatus::Unknown => (
+                    IconName::Warning,
+                    Color::Warning,
+                    self.rerun_button(terminal_task),
+                ),
+                TaskStatus::Completed { success } => {
+                    let rerun_button = self.rerun_button(terminal_task);
+
+                    if *success {
+                        (IconName::Check, Color::Success, rerun_button)
+                    } else {
+                        (IconName::XCircle, Color::Error, rerun_button)
+                    }
+                }
+            },
+            None => (IconName::Terminal, Color::Muted, None),
+        };
+
+        h_flex()
+            .group("term-tab-icon")
+            .child(
+                div()
+                    .when(rerun_button.is_some(), |this| {
+                        this.hover(|style| style.invisible().w_0())
+                    })
+                    .child(Icon::new(icon).color(icon_color)),
+            )
+            .when_some(rerun_button, |this, rerun_button| {
+                this.child(
+                    div()
+                        .absolute()
+                        .visible_on_hover("term-tab-icon")
+                        .child(rerun_button),
+                )
+            })
+            .into_any_element()
     }
 
     fn rerun_button(&self, task: &TaskState) -> Option<IconButton> {
@@ -1537,31 +1573,6 @@ impl Item for TerminalView {
             .cloned()
             .unwrap_or_else(|| terminal.title(true));
 
-        let (icon, icon_color, rerun_button) = match terminal.task() {
-            Some(terminal_task) => match &terminal_task.status {
-                TaskStatus::Running => (
-                    IconName::PlayFilled,
-                    Color::Disabled,
-                    self.rerun_button(terminal_task),
-                ),
-                TaskStatus::Unknown => (
-                    IconName::Warning,
-                    Color::Warning,
-                    self.rerun_button(terminal_task),
-                ),
-                TaskStatus::Completed { success } => {
-                    let rerun_button = self.rerun_button(terminal_task);
-
-                    if *success {
-                        (IconName::Check, Color::Success, rerun_button)
-                    } else {
-                        (IconName::XCircle, Color::Error, rerun_button)
-                    }
-                }
-            },
-            None => (IconName::Terminal, Color::Muted, None),
-        };
-
         let self_handle = self.self_handle.clone();
         h_flex()
             .gap_1()
@@ -1574,25 +1585,7 @@ impl Item for TerminalView {
                     .update(cx, |this, cx| this.rename_terminal(action, window, cx))
                     .ok();
             })
-            .child(
-                h_flex()
-                    .group("term-tab-icon")
-                    .child(
-                        div()
-                            .when(rerun_button.is_some(), |this| {
-                                this.hover(|style| style.invisible().w_0())
-                            })
-                            .child(Icon::new(icon).color(icon_color)),
-                    )
-                    .when_some(rerun_button, |this, rerun_button| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .visible_on_hover("term-tab-icon")
-                                .child(rerun_button),
-                        )
-                    }),
-            )
+            .child(self.render_tab_icon(cx))
             .child(
                 div()
                     .relative()
@@ -1698,20 +1691,13 @@ impl Item for TerminalView {
                     return false;
                 };
 
-                if !terminal_panel.read(cx).center.panes().contains(&&this_pane) {
+                if !terminal_panel.read(cx).contains_pane(&this_pane) {
                     return false;
                 }
 
                 let source = tab.pane.clone();
                 let item_id_to_move = item.item_id();
-                let is_zoomed = {
-                    let terminal_panel = terminal_panel.read(cx);
-                    if terminal_panel.active_pane == this_pane {
-                        active_pane.is_zoomed()
-                    } else {
-                        terminal_panel.active_pane.read(cx).is_zoomed()
-                    }
-                };
+                let is_zoomed = active_pane.is_zoomed();
 
                 let workspace = workspace.downgrade();
                 let terminal_panel = terminal_panel.downgrade();
@@ -1725,10 +1711,12 @@ impl Item for TerminalView {
                                 let new_pane = terminal_panel::new_terminal_pane(
                                     workspace, project, is_zoomed, window, cx,
                                 );
-                                terminal_panel.apply_tab_bar_buttons(&new_pane, cx);
-                                terminal_panel
-                                    .center
-                                    .split(&this_pane, &new_pane, split_direction);
+                                terminal_panel.split_pane(
+                                    &this_pane,
+                                    &new_pane,
+                                    split_direction,
+                                    cx,
+                                );
                                 anyhow::Ok(new_pane)
                             }) else {
                                 return;
@@ -2405,48 +2393,6 @@ mod tests {
                 expected
             );
         });
-    }
-
-    #[gpui::test]
-    async fn add_to_agent_thread_menu_requires_selection_and_enabled_agent(
-        cx: &mut TestAppContext,
-    ) {
-        use settings::SaturatingBool;
-
-        let (project, _, window_handle) = init_test_with_window(cx).await;
-        cx.update(|cx| {
-            project::DisableAiSettings::register(cx);
-            AgentSettings::register(cx);
-        });
-        let (_, _, terminal_view) =
-            add_display_only_terminal(&project, window_handle, true, true, cx);
-        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
-        let mut open_menu = |has_selection, agent_enabled, disable_ai| {
-            cx.update(|window, cx| {
-                SettingsStore::update_global(cx, |store, cx| {
-                    store.update_user_settings(cx, |settings| {
-                        settings.agent.get_or_insert_default().enabled = Some(agent_enabled);
-                        settings.project.disable_ai = Some(SaturatingBool(disable_ai));
-                    });
-                });
-                terminal_view.update(cx, |view, cx| {
-                    view.deploy_context_menu(
-                        gpui::point(px(10.), px(10.)),
-                        has_selection,
-                        window,
-                        cx,
-                    );
-                });
-            });
-            cx.run_until_parked();
-            assert!(cx.debug_bounds("MENU_ITEM-Copy").is_some());
-            cx.debug_bounds("MENU_ITEM-Add to Agent Thread").is_some()
-        };
-
-        assert!(open_menu(true, true, false));
-        assert!(!open_menu(false, true, false));
-        assert!(!open_menu(true, false, false));
-        assert!(!open_menu(true, true, true));
     }
 
     #[gpui::test]

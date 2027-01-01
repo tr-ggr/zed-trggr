@@ -21,7 +21,6 @@ use crate::{
         flattened_highlight_regions,
     },
     text_diff::text_diff,
-    unified_diff_with_offsets,
 };
 
 use anyhow::{Context as _, Result};
@@ -69,7 +68,7 @@ pub use text::{
     SelectionGoal, Subscription, TextDimension, TextSummary, ToOffset, ToOffsetUtf16, ToPoint,
     ToPointUtf16, Transaction, TransactionId, Unclipped,
 };
-use theme::{ActiveTheme as _, SyntaxTheme};
+use theme::SyntaxTheme;
 #[cfg(any(test, feature = "test-support"))]
 use util::RandomCharIter;
 use util::{RangeExt, debug_panic, maybe, paths::PathStyle, rel_path::RelPath};
@@ -310,7 +309,6 @@ pub enum Operation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BufferEditSource {
     User,
-    Agent,
     Remote,
 }
 
@@ -776,192 +774,6 @@ impl HighlightedTextBuilder {
     }
 }
 
-#[derive(Clone)]
-pub struct EditPreview {
-    old_snapshot: text::BufferSnapshot,
-    applied_edits_snapshot: text::BufferSnapshot,
-    syntax_snapshot: SyntaxSnapshot,
-}
-
-impl EditPreview {
-    pub fn unchanged(snapshot: &BufferSnapshot) -> Self {
-        Self {
-            old_snapshot: snapshot.text.clone(),
-            applied_edits_snapshot: snapshot.text.clone(),
-            syntax_snapshot: snapshot.syntax.clone(),
-        }
-    }
-
-    pub fn as_unified_diff(
-        &self,
-        file: Option<&Arc<dyn File>>,
-        edits: &[(Range<Anchor>, impl AsRef<str>)],
-    ) -> Option<String> {
-        let (first, _) = edits.first()?;
-        let (last, _) = edits.last()?;
-
-        let start = first.start.to_point(&self.old_snapshot);
-        let old_end = last.end.to_point(&self.old_snapshot);
-        let new_end = last
-            .end
-            .bias_right(&self.old_snapshot)
-            .to_point(&self.applied_edits_snapshot);
-
-        let start = Point::new(start.row.saturating_sub(3), 0);
-        let old_end = Point::new(old_end.row + 4, 0).min(self.old_snapshot.max_point());
-        let new_end = Point::new(new_end.row + 4, 0).min(self.applied_edits_snapshot.max_point());
-
-        let diff_body = unified_diff_with_offsets(
-            &self
-                .old_snapshot
-                .text_for_range(start..old_end)
-                .collect::<String>(),
-            &self
-                .applied_edits_snapshot
-                .text_for_range(start..new_end)
-                .collect::<String>(),
-            start.row,
-            start.row,
-        );
-
-        let path = file.map(|f| f.path().as_unix_str());
-        let header = match path {
-            Some(p) => format!("--- a/{}\n+++ b/{}\n", p, p),
-            None => String::new(),
-        };
-
-        Some(format!("{}{}", header, diff_body))
-    }
-
-    pub fn highlight_edits(
-        &self,
-        current_snapshot: &BufferSnapshot,
-        edits: &[(Range<Anchor>, impl AsRef<str>)],
-        include_deletions: bool,
-        cx: &App,
-    ) -> HighlightedText {
-        let Some(visible_range_in_preview_snapshot) = self.compute_visible_range(edits) else {
-            return HighlightedText::default();
-        };
-
-        let mut highlighted_text = HighlightedTextBuilder::default();
-
-        let visible_range_in_preview_snapshot =
-            visible_range_in_preview_snapshot.to_offset(&self.applied_edits_snapshot);
-        let mut offset_in_preview_snapshot = visible_range_in_preview_snapshot.start;
-
-        let insertion_highlight_style = HighlightStyle {
-            background_color: Some(cx.theme().status().created_background),
-            ..Default::default()
-        };
-        let deletion_highlight_style = HighlightStyle {
-            background_color: Some(cx.theme().status().deleted_background),
-            ..Default::default()
-        };
-        let syntax_theme = cx.theme().syntax();
-
-        for (range, edit_text) in edits {
-            let edit_new_end_in_preview_snapshot = range
-                .end
-                .bias_right(&self.old_snapshot)
-                .to_offset(&self.applied_edits_snapshot);
-            let edit_start_in_preview_snapshot =
-                edit_new_end_in_preview_snapshot - edit_text.as_ref().len();
-
-            let unchanged_range_in_preview_snapshot =
-                offset_in_preview_snapshot..edit_start_in_preview_snapshot;
-            if !unchanged_range_in_preview_snapshot.is_empty() {
-                highlighted_text.add_text_from_buffer_range(
-                    unchanged_range_in_preview_snapshot,
-                    &self.applied_edits_snapshot,
-                    &self.syntax_snapshot,
-                    None,
-                    syntax_theme,
-                );
-            }
-
-            let range_in_current_snapshot = range.to_offset(current_snapshot);
-            if include_deletions && !range_in_current_snapshot.is_empty() {
-                highlighted_text.add_text_from_buffer_range(
-                    range_in_current_snapshot,
-                    &current_snapshot.text,
-                    &current_snapshot.syntax,
-                    Some(deletion_highlight_style),
-                    syntax_theme,
-                );
-            }
-
-            if !edit_text.as_ref().is_empty() {
-                highlighted_text.add_text_from_buffer_range(
-                    edit_start_in_preview_snapshot..edit_new_end_in_preview_snapshot,
-                    &self.applied_edits_snapshot,
-                    &self.syntax_snapshot,
-                    Some(insertion_highlight_style),
-                    syntax_theme,
-                );
-            }
-
-            offset_in_preview_snapshot = edit_new_end_in_preview_snapshot;
-        }
-
-        highlighted_text.add_text_from_buffer_range(
-            offset_in_preview_snapshot..visible_range_in_preview_snapshot.end,
-            &self.applied_edits_snapshot,
-            &self.syntax_snapshot,
-            None,
-            syntax_theme,
-        );
-
-        highlighted_text.build()
-    }
-
-    pub fn build_result_buffer(&self, cx: &mut App) -> Entity<Buffer> {
-        cx.new(|cx| {
-            let mut buffer = Buffer::local_normalized(
-                self.applied_edits_snapshot.as_rope().clone(),
-                self.applied_edits_snapshot.line_ending(),
-                cx,
-            );
-            buffer.set_language_async(self.syntax_snapshot.root_language(), cx);
-            buffer
-        })
-    }
-
-    pub fn result_text_snapshot(&self) -> &text::BufferSnapshot {
-        &self.applied_edits_snapshot
-    }
-
-    pub fn result_syntax_snapshot(&self) -> &SyntaxSnapshot {
-        &self.syntax_snapshot
-    }
-
-    pub fn anchor_to_offset_in_result(&self, anchor: Anchor) -> usize {
-        anchor
-            .bias_right(&self.old_snapshot)
-            .to_offset(&self.applied_edits_snapshot)
-    }
-
-    pub fn compute_visible_range<T>(&self, edits: &[(Range<Anchor>, T)]) -> Option<Range<Point>> {
-        let (first, _) = edits.first()?;
-        let (last, _) = edits.last()?;
-
-        let start = first
-            .start
-            .bias_left(&self.old_snapshot)
-            .to_point(&self.applied_edits_snapshot);
-        let end = last
-            .end
-            .bias_right(&self.old_snapshot)
-            .to_point(&self.applied_edits_snapshot);
-
-        // Ensure that the first line of the first edit and the last line of the last edit are always fully visible
-        let range = Point::new(start.row, 0)
-            ..Point::new(end.row, self.applied_edits_snapshot.line_len(end.row));
-
-        Some(range)
-    }
-}
-
 /// Which pre-existing line to exclude from auto-indentation when inserting
 /// text.
 #[derive(Clone, Copy, Debug)]
@@ -1301,45 +1113,6 @@ impl Buffer {
             branch.reparse(cx, true);
 
             branch
-        })
-    }
-
-    #[ztracing::instrument(skip_all)]
-    pub fn preview_edits(
-        &self,
-        edits: Arc<[(Range<Anchor>, Arc<str>)]>,
-        cx: &App,
-    ) -> Task<EditPreview> {
-        let registry = self.language_registry();
-        let language = self.language().cloned();
-        let old_snapshot = self.text.snapshot().clone();
-        let mut branch_buffer = self.text.branch();
-        let mut syntax_snapshot = self.syntax_map.lock().snapshot();
-        let file = self.file.clone();
-        cx.background_spawn(async move {
-            if !edits.is_empty() {
-                if let Some(language) = language.clone() {
-                    syntax_snapshot.reparse(
-                        &old_snapshot,
-                        file.as_deref(),
-                        registry.clone(),
-                        language,
-                    );
-                }
-
-                branch_buffer.edit(edits.iter().cloned());
-                let snapshot = branch_buffer.snapshot();
-                syntax_snapshot.interpolate(&snapshot);
-
-                if let Some(language) = language {
-                    syntax_snapshot.reparse(&snapshot, file.as_deref(), registry, language);
-                }
-            }
-            EditPreview {
-                old_snapshot,
-                applied_edits_snapshot: branch_buffer.into_snapshot(),
-                syntax_snapshot,
-            }
         })
     }
 
@@ -2553,29 +2326,12 @@ impl Buffer {
         self.end_transaction_at(Instant::now(), cx)
     }
 
-    pub fn end_transaction_with_source(
-        &mut self,
-        source: BufferEditSource,
-        cx: &mut Context<Self>,
-    ) -> Option<TransactionId> {
-        self.end_transaction_at_internal(Instant::now(), source, cx)
-    }
-
     /// Terminates the current transaction, providing the current time. Subsequent transactions
     /// that occur within a short period of time will be grouped together. This
     /// is controlled by the buffer's undo grouping duration.
     pub fn end_transaction_at(
         &mut self,
         now: Instant,
-        cx: &mut Context<Self>,
-    ) -> Option<TransactionId> {
-        self.end_transaction_at_internal(now, BufferEditSource::User, cx)
-    }
-
-    fn end_transaction_at_internal(
-        &mut self,
-        now: Instant,
-        source: BufferEditSource,
         cx: &mut Context<Self>,
     ) -> Option<TransactionId> {
         assert!(self.transaction_depth > 0);
@@ -2586,7 +2342,7 @@ impl Buffer {
             false
         };
         if let Some((transaction_id, start_version)) = self.text.end_transaction_at(now) {
-            self.did_edit(&start_version, was_dirty, source, cx);
+            self.did_edit(&start_version, was_dirty, BufferEditSource::User, cx);
             Some(transaction_id)
         } else {
             None
@@ -2726,8 +2482,10 @@ impl Buffer {
         }
     }
 
-    pub fn set_agent_selections(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_selections_for_replica(
         &mut self,
+        replica_id: ReplicaId,
         selections: Arc<[Selection<Anchor>]>,
         line_mode: bool,
         cursor_shape: CursorShape,
@@ -2735,7 +2493,7 @@ impl Buffer {
     ) {
         let lamport_timestamp = self.text.lamport_clock.tick();
         self.remote_selections.insert(
-            ReplicaId::AGENT,
+            replica_id,
             SelectionSet {
                 selections,
                 lamport_timestamp,
@@ -2746,10 +2504,6 @@ impl Buffer {
         self.non_text_state_update_count += 1;
         self.was_changed();
         cx.notify();
-    }
-
-    pub fn remove_agent_selections(&mut self, cx: &mut Context<Self>) {
-        self.set_agent_selections(Arc::default(), false, Default::default(), cx);
     }
 
     /// Replaces the buffer's entire text.

@@ -1,6 +1,6 @@
 ---
 title: Extensions
-description: "Extend Zed with themes, language support, AI tools, and more through the extension system."
+description: "Extend Zed with themes, language support, debuggers, and more through the extension system."
 ---
 
 # Extensions
@@ -13,7 +13,6 @@ Zed lets you add new functionality using user-defined extensions.
   - [Developing Debugger Extensions](./extensions/debugger-extensions.md)
   - [Developing Icon Themes](./extensions/icon-themes.md)
   - [Developing Language Extensions](./extensions/languages.md)
-  - [Developing MCP Servers](./extensions/mcp-extensions.md)
   - [Developing Snippets](./extensions/snippets.md)
   - [Developing Themes](./extensions/themes.md)
 

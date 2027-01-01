@@ -317,9 +317,7 @@ fn assert_remote_selections(
     let remote_selections = snapshot
         .remote_selections_in_range(&range, hub, cx)
         .map(|s| {
-            let CollaboratorId::PeerId(peer_id) = s.collaborator_id else {
-                panic!("unexpected collaborator id");
-            };
+            let CollaboratorId::PeerId(peer_id) = s.collaborator_id;
             let start = s.selection.start.to_offset(snapshot.buffer_snapshot());
             let end = s.selection.end.to_offset(snapshot.buffer_snapshot());
             let user_id = collaborators.get(&peer_id).unwrap().user_id;

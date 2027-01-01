@@ -26,9 +26,30 @@ Terminals can open in two locations:
 
 ## Working with Multiple Terminals
 
-Create additional terminals with `Cmd+N` (macOS) or `Ctrl+N` (Linux/Windows) while focused in the terminal panel. Each terminal appears as a tab in the panel.
+Create additional terminals with `Cmd+N` (macOS), `Ctrl+~` (Linux), or `Ctrl+N` (Windows) while focused in the terminal panel.
 
-Split terminals horizontally with `Cmd+D` (macOS) or `Ctrl+Shift+5` (Linux/Windows).
+### Terminal Tabs
+
+When the panel holds more than one terminal, a vertical list of them appears along its right edge. Use it to switch between terminals:
+
+- Click a terminal to show it. Double-click to show and focus it.
+- Use the arrow keys to move through the list, `Enter` to focus the selected terminal, `F2` to rename it, and `Delete` to kill it.
+- Middle-click a terminal to kill it.
+- Right-click a terminal to split, rename, or kill it, or to move it into the editor area.
+- Double-click the empty space below the list to open a new terminal.
+- Drag a terminal to reorder the list.
+
+Drag the list's left edge to resize it. When narrow, the list shows only icons. Double-click the edge to restore the default width.
+
+The buttons at the top of the panel create, split, and kill terminals, and zoom the panel.
+
+### Split Groups
+
+Split the active terminal with `Cmd+D` (macOS) or `Ctrl+Shift+5` (Linux/Windows). You can also drag a terminal from the list onto the edge of the one that is showing.
+
+Split terminals form a group. The list joins them with a line, and selecting one shows the whole group. To take a terminal out of its group, right-click it in the list and choose **Unsplit Terminal**.
+
+Actions that switch tabs, such as {#action pane::ActivateNextItem} and {#action pane::ActivatePreviousItem}, move between groups. Use {#action workspace::ActivateNextPane} to move within a group.
 
 ## Configuring the Shell
 
@@ -369,10 +390,6 @@ The terminal integrates with Zed's [task system](./tasks.md). When you run a tas
 
 - macOS: `Cmd+Alt+R`
 - Linux/Windows: `Ctrl+Shift+R` or `Alt+T`
-
-## AI Assistance
-
-Select terminal output and run {#action agent::AddSelectionToThread} to ask about it in the [Agent Panel](./ai/agent-panel.md). Agents can also run terminal commands.
 
 ## Sending Text and Keystrokes
 

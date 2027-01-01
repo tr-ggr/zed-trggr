@@ -1,46 +1,35 @@
 ---
 title: Windows & Projects
-description: "How Zed handles multiple projects in windows, including the threads sidebar and options for opening in new windows."
+description: "How Zed opens projects in windows, and how to open several folders side by side."
 ---
 
 # Windows & Projects
 
-Zed lets you work on multiple projects in a single window. Projects appear in the threads sidebar on the left, and you can switch between them while keeping your context intact.
-
-Use **Panel Layout > Agentic** from the user menu in the title bar (or the {#action workspace::UseAgenticLayout} action) to keep the Threads Sidebar and [Agent Panel](./ai/agent-panel.md) together on the left. Use **Panel Layout > Classic** (or {#action workspace::UseClassicLayout}) to restore the editor-oriented layout.
+Each Zed window holds one project. Opening another folder either replaces the project in the current window or opens a new window.
 
 ## How Projects Open
 
-By default, when you open a folder in Zed, it opens as a new project in your current window's threads sidebar rather than creating a new window. This keeps related work together and preserves your agent threads and layout.
+With the default settings:
 
-| Action             | Result                                    |
-| ------------------ | ----------------------------------------- |
-| File > Open        | Opens in current window (threads sidebar) |
-| File > Open Recent | Opens in current window (threads sidebar) |
-| Drag folder to Zed | Opens in current window (threads sidebar) |
-| `zed ~/project`    | Opens in current window (threads sidebar) |
+| Action                        | Result                                                                                  |
+| ----------------------------- | --------------------------------------------------------------------------------------- |
+| File > Open                   | Replaces the project in the current window                                              |
+| File > Open Recent            | Replaces the project in the current window                                              |
+| Drag a folder onto the editor | Adds the folder to the current project                                                  |
+| `zed ~/project`               | Focuses the window that already has the project open, or opens the project in a new one |
 
-## Working with Multiple Projects
-
-When you have multiple projects open:
-
-- Click a project header to collapse or expand its threads; Cmd+click (macOS) or Ctrl+click (Linux/Windows) to switch to that project
-- Each project has its own file tree, git state, and search scope
-- Agent threads are tied to their project context
-- Your workspace layout (splits, tabs) is preserved per project
-
-Think of projects in the threads sidebar like browser tabs, but for repositories.
+If the current project has unsaved changes, Zed may ask what to do with them before replacing it.
 
 ## Opening in a New Window
-
-Sometimes you want a completely separate window. Here's how:
 
 ### From Open Recent
 
 When using File > Open Recent ({#kb projects::OpenRecent}):
 
-- **Enter** or **click** opens in the current window (threads sidebar)
-- **Cmd+Enter** or **Cmd+click** (macOS) / **Ctrl+Enter** or **Ctrl+click** (Linux/Windows) opens in a new window
+- **Enter** or **click** opens the project in the current window
+- **Cmd+Enter** or **Cmd+click** (macOS) / **Ctrl+Enter** or **Ctrl+click** (Linux/Windows) opens it in a new window
+
+Setting `default_open_behavior` to `new_window` swaps the two.
 
 ### From the CLI
 
@@ -52,17 +41,18 @@ zed -n ~/projects/other-project
 
 Other CLI options for controlling window behavior:
 
-| Flag            | Behavior                                           |
-| --------------- | -------------------------------------------------- |
-| `-n`, `--new`   | Always open in a new window                        |
-| `-a`, `--add`   | Add to the current window's threads sidebar        |
-| `-r`, `--reuse` | Replace the current project in the existing window |
+| Flag               | Behavior                                                |
+| ------------------ | ------------------------------------------------------- |
+| `-n`, `--new`      | Always open in a new window                             |
+| `-a`, `--add`      | Add to an already open project                          |
+| `-r`, `--reuse`    | Replace the current project in an existing window       |
+| `-e`, `--existing` | Prefer an existing window, as the default behavior does |
 
 See [CLI Reference](./reference/cli.md) for full details.
 
 ### Via Settings
 
-You can change the default behavior by setting `cli_default_open_behavior`, which controls CLI opens, and `default_open_behavior`, which controls UI project opens and external open requests, such as macOS Finder's `Open With > Zed`.
+You can change the default behavior by setting `cli_default_open_behavior`, which controls CLI opens, and `default_open_behavior`, which controls projects opened from Zed's UI and external open requests, such as macOS Finder's `Open With > Zed`.
 
 To use separate windows, open the Settings Editor and search for `CLI Default Open Behavior` or `Default Open Behavior`, setting either or both to `new_window`. Or add this to your settings.json:
 
@@ -75,23 +65,23 @@ To use separate windows, open the Settings Editor and search for `CLI Default Op
 
 Both settings accept the same values:
 
-- `existing_window` (default): Open folders in the current window's threads sidebar. Files outside any open project can also open in an existing window.
+- `existing_window` (default): Projects opened from Zed's UI replace the project in the current window. For external or CLI opens, files outside any open project can open in an existing window, while a folder that isn't open yet gets a new window.
 - `new_window`: Prefer a new window. For external or CLI file opens, a non-ignored file inside an already-open project opens in that project's window while an unrelated file opens in a new window.
 
-It's worth noting that explicit flags provided to the CLI will override the CLI setting. In particular, `-n` forces a new window even when a path matches an open project. See [CLI Reference](./reference/cli.md) for the available flags.
+Explicit flags override the CLI setting. In particular, `-n` forces a new window even when a path matches an open project.
 
 ## Adding Folders to a Project
 
-If you want to add a folder to your current project (not as a separate project in the threads sidebar), you have several options:
+If you want to add a folder to your current project, you have several options:
 
 - **File menu**: File > Add Folder to Project
 - **[Project panel](./project-panel.md)**: Right-click in the project panel and choose "Add Folders to Project"
 - **Open Recent**: Select a recent project and click the "Add Folder to this Project" button
+- **CLI**: Run `zed --add ~/projects/other-folder`
 
 This adds the folder as an additional root in your current project's file tree, similar to VS Code's multi-root workspaces.
 
 ## See Also
 
-- [Threads Sidebar](./ai/parallel-agents.md#threads-sidebar): Managing threads across projects
 - [Getting Started](./getting-started.md): Essential commands and setup
 - [VS Code Migration](./migrate/vs-code.md): How Zed's project model differs from VS Code

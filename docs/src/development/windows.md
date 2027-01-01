@@ -162,7 +162,7 @@ upper_dir
     ├── .cargo
     │   └── config.toml
     └── crates
-        ├── assistant
+        ├── editor
         └── ...
 ```
 

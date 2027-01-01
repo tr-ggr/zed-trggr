@@ -353,8 +353,7 @@ mod test {
 
     #[test]
     fn non_interactive_omits_interactive_flag() {
-        // Headless hosts (e.g. the eval CLI) build the agent's shell command
-        // non-interactively so it works without a controlling TTY.
+        // Headless hosts build shell commands non-interactively so they work without a controlling TTY.
         let shell = Shell::Program("sh".to_owned());
         let shell_builder = ShellBuilder::new(&shell, false).non_interactive();
 

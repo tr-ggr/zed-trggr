@@ -7684,107 +7684,6 @@ impl LspStore {
         }
     }
 
-    fn edit_prediction_definitions_for_command<C>(
-        &mut self,
-        buffer: &Entity<Buffer>,
-        request: C,
-        position: PointUtf16,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<Vec<EditPredictionDefinition>>>
-    where
-        C: LspCommand<Response = Vec<EditPredictionDefinition>> + Clone,
-        C::ProtoRequest: proto::LspRequestMessage,
-        <C::ProtoRequest as proto::LspRequestMessage>::Response:
-            Into<<C::ProtoRequest as proto::RequestMessage>::Response>,
-        <C::LspRequest as lsp::request::Request>::Result: Send,
-        <C::LspRequest as lsp::request::Request>::Params: Send,
-    {
-        if let Some((upstream_client, project_id)) = self.upstream_client() {
-            if !self.is_capable_for_proto_request(buffer, &request, cx) {
-                return Task::ready(Ok(Vec::new()));
-            }
-
-            let request_timeout = ProjectSettings::get_global(cx)
-                .global_lsp_settings
-                .get_request_timeout();
-
-            let request_task = upstream_client.request_lsp(
-                project_id,
-                None,
-                request_timeout,
-                cx.background_executor().clone(),
-                request.to_proto(project_id, buffer.read(cx)),
-            );
-            let buffer = buffer.clone();
-            cx.spawn(async move |weak_lsp_store, cx| {
-                let Some(lsp_store) = weak_lsp_store.upgrade() else {
-                    return Ok(Vec::new());
-                };
-                let Some(responses) = request_task.await? else {
-                    return Ok(Vec::new());
-                };
-                let actions = join_all(responses.payload.into_iter().map(|response| {
-                    request.clone().response_from_proto(
-                        response.response.into(),
-                        lsp_store.clone(),
-                        buffer.clone(),
-                        cx.clone(),
-                    )
-                }))
-                .await;
-
-                Ok(actions
-                    .into_iter()
-                    .collect::<Result<Vec<Vec<_>>>>()?
-                    .into_iter()
-                    .flatten()
-                    .collect())
-            })
-        } else {
-            let definitions_task =
-                self.request_multiple_lsp_locally(buffer, Some(position), request, cx);
-            cx.background_spawn(async move {
-                Ok(definitions_task
-                    .await
-                    .into_iter()
-                    .flat_map(|(_, definitions)| definitions)
-                    .collect())
-            })
-        }
-    }
-
-    pub fn edit_prediction_definitions(
-        &mut self,
-        buffer: &Entity<Buffer>,
-        position: PointUtf16,
-        include_type_definitions: bool,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<Vec<EditPredictionDefinition>>> {
-        let definitions = self.edit_prediction_definitions_for_command(
-            buffer,
-            GetEditPredictionDefinitions { position },
-            position,
-            cx,
-        );
-        let type_definitions = include_type_definitions.then(|| {
-            self.edit_prediction_definitions_for_command(
-                buffer,
-                GetEditPredictionTypeDefinitions { position },
-                position,
-                cx,
-            )
-        });
-        cx.background_spawn(async move {
-            let mut merged = definitions.await?;
-            if let Some(type_definitions) = type_definitions {
-                merged.extend(type_definitions.await?);
-            }
-            let mut seen = HashSet::default();
-            merged.retain(|definition| seen.insert(definition.clone()));
-            Ok(merged)
-        })
-    }
-
     pub fn declarations(
         &mut self,
         buffer: &Entity<Buffer>,
@@ -11493,21 +11392,6 @@ impl LspStore {
                 )
                 .await?;
             }
-            Request::GetEditPredictionDefinition(get_edit_prediction_definition) => {
-                let position = get_edit_prediction_definition
-                    .position
-                    .and_then(deserialize_anchor);
-                Self::query_lsp_locally::<GetEditPredictionDefinitions>(
-                    lsp_store,
-                    server_id,
-                    sender_id,
-                    lsp_request_id,
-                    get_edit_prediction_definition,
-                    position,
-                    &mut cx,
-                )
-                .await?;
-            }
             Request::GetDeclaration(get_declaration) => {
                 let position = get_declaration.position.and_then(deserialize_anchor);
                 Self::query_lsp_locally::<GetDeclarations>(
@@ -11534,20 +11418,10 @@ impl LspStore {
                 )
                 .await?;
             }
-            Request::GetEditPredictionTypeDefinition(get_edit_prediction_type_definition) => {
-                let position = get_edit_prediction_type_definition
-                    .position
-                    .and_then(deserialize_anchor);
-                Self::query_lsp_locally::<GetEditPredictionTypeDefinitions>(
-                    lsp_store,
-                    server_id,
-                    sender_id,
-                    lsp_request_id,
-                    get_edit_prediction_type_definition,
-                    position,
-                    &mut cx,
-                )
-                .await?;
+            // Older collaborators can still ask for these.
+            Request::GetEditPredictionDefinition(_)
+            | Request::GetEditPredictionTypeDefinition(_) => {
+                anyhow::bail!("edit predictions are not supported");
             }
             Request::GetImplementation(get_implementation) => {
                 let position = get_implementation.position.and_then(deserialize_anchor);
@@ -16481,10 +16355,9 @@ fn lsp_workspace_diagnostics_refresh(
                                 None => return,
                             },
                             _ = inactivity_timer => {
-                                // Release everyone waiting on this refresh (e.g. the agent's
-                                // diagnostics tool), including waiters that queued up while the
-                                // request was in flight, so they can fall back to cached
-                                // diagnostics instead of waiting through every retry.
+                                // Release everyone waiting on this refresh including waiters that
+                                // queued up while the request was in flight, so they can fall back
+                                // to cached diagnostics instead of waiting through every retry.
                                 for tx in completion_txs
                                     .drain(..)
                                     .chain(queued_completion_txs.drain(..))

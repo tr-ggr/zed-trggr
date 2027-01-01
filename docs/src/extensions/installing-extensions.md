@@ -5,7 +5,7 @@ description: "Browse, install, and manage extensions from the Zed Extension Gall
 
 # Installing Extensions {#installing-extensions}
 
-Extensions add functionality to Zed, including languages, themes, and AI tools. Browse and install them from the Extension Gallery.
+Extensions add functionality to Zed, including languages, themes, and debuggers. Browse and install them from the Extension Gallery.
 
 Open the Extension Gallery with {#kb zed::Extensions}, or select "Zed > Extensions" from the menu bar.
 

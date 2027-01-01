@@ -6,7 +6,6 @@ mod update_version;
 
 use crate::application_menu::{ApplicationMenu, show_menus};
 use crate::plan_chip::PlanChip;
-use agent_settings::{AgentSettings, WindowLayout};
 use arrayvec::ArrayVec;
 use git_ui_core::worktree_picker::WorktreePicker;
 use path::PathStyle;
@@ -27,7 +26,6 @@ use crate::application_menu::{
 use auto_update::AutoUpdateStatus;
 use call::ActiveCall;
 use client::{Client, UserStore, zed_urls};
-use command_palette_hooks::CommandPaletteFilter;
 
 use gpui::{
     Action, Anchor, Animation, AnimationExt, AnyElement, AnyView, App, Context, Element, Entity,
@@ -43,14 +41,13 @@ use project::{
 use remote::RemoteConnectionOptions;
 use settings::{Settings as _, SettingsStore};
 
-use std::any::TypeId;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use theme::ActiveTheme;
 use ui::{
-    Avatar, ButtonLike, ContextMenu, ContextMenuEntry, IconWithIndicator, Indicator, PopoverMenu,
-    PopoverMenuHandle, TintColor, Tooltip, prelude::*, utils::platform_title_bar_height,
+    Avatar, ButtonLike, ContextMenu, IconWithIndicator, Indicator, PopoverMenu, PopoverMenuHandle,
+    TintColor, Tooltip, prelude::*, utils::platform_title_bar_height,
 };
 use update_version::UpdateVersion;
 use util::ResultExt;
@@ -75,23 +72,8 @@ actions!(
     ]
 );
 
-actions!(
-    workspace,
-    [
-        /// Switches to the classic, editor-focused panel layout.
-        UseClassicLayout,
-        /// Switches to the agentic panel layout.
-        UseAgenticLayout,
-    ]
-);
-
 pub fn init(cx: &mut App) {
     platform_title_bar::PlatformTitleBar::init(cx);
-
-    update_layout_action_filter(cx);
-
-    cx.observe_global::<SettingsStore>(update_layout_action_filter)
-        .detach();
 
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         let Some(window) = window else {
@@ -105,14 +87,6 @@ pub fn init(cx: &mut App) {
             .detach();
         cx.observe_window_bounds(window, apply_title_bar_visibility)
             .detach();
-
-        workspace.register_action(|_workspace, _: &UseClassicLayout, _window, cx| {
-            set_window_layout(WindowLayout::Editor(None), cx);
-        });
-
-        workspace.register_action(|_workspace, _: &UseAgenticLayout, _window, cx| {
-            set_window_layout(WindowLayout::Agent(None), cx);
-        });
 
         workspace.register_action(|workspace, _: &SimulateUpdateAvailable, _window, cx| {
             if let Some(titlebar) = workspace
@@ -193,28 +167,6 @@ fn apply_title_bar_visibility(
     window.set_native_titlebar_visibility(visible);
 }
 
-/// Hides or shows the panel layout actions in the command palette based on
-/// whether AI is currently disabled.
-fn update_layout_action_filter(cx: &mut App) {
-    let disable_ai = project::DisableAiSettings::get_global(cx).disable_ai;
-    let layout_actions = [
-        TypeId::of::<UseClassicLayout>(),
-        TypeId::of::<UseAgenticLayout>(),
-    ];
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if disable_ai {
-            filter.hide_action_types(&layout_actions);
-        } else {
-            filter.show_action_types(layout_actions.iter());
-        }
-    });
-}
-
-fn set_window_layout(layout: WindowLayout, cx: &App) {
-    let fs = <dyn fs::Fs>::global(cx);
-    drop(AgentSettings::set_layout(layout, fs, cx));
-}
-
 pub struct TitleBar {
     platform_titlebar: Entity<PlatformTitleBar>,
     project: Entity<Project>,
@@ -238,10 +190,7 @@ impl Render for TitleBar {
                 .upgrade()
                 .and_then(|ws| ws.read(cx).multi_workspace().cloned())
             {
-                self.multi_workspace = Some(mw.clone());
-                self.platform_titlebar.update(cx, |titlebar, _cx| {
-                    titlebar.set_multi_workspace(mw);
-                });
+                self.multi_workspace = Some(mw);
             }
         }
 
@@ -530,13 +479,8 @@ impl TitleBar {
         }
 
         let update_version = cx.new(|cx| UpdateVersion::new(cx));
-        let platform_titlebar = cx.new(|cx| {
-            let mut titlebar = PlatformTitleBar::new(id, cx).without_system_window_tabs();
-            if let Some(mw) = multi_workspace.clone() {
-                titlebar = titlebar.with_multi_workspace(mw);
-            }
-            titlebar
-        });
+        let platform_titlebar =
+            cx.new(|cx| PlatformTitleBar::new(id, cx).without_system_window_tabs());
 
         let banner = None;
 
@@ -827,27 +771,6 @@ impl TitleBar {
             "Open Recent Project".to_string()
         };
 
-        let is_sidebar_open = self
-            .multi_workspace
-            .as_ref()
-            .and_then(|mw| mw.upgrade())
-            .map(|mw| mw.read(cx).sidebar_open())
-            .unwrap_or(false)
-            && PlatformTitleBar::is_multi_workspace_enabled(cx);
-
-        let is_threads_list_view_active = self
-            .multi_workspace
-            .as_ref()
-            .and_then(|mw| mw.upgrade())
-            .map(|mw| mw.read(cx).is_threads_list_view_active(cx))
-            .unwrap_or(false);
-
-        if is_sidebar_open && is_threads_list_view_active {
-            return self
-                .render_recent_projects_popover(display_name, is_project_selected, cx)
-                .into_any_element();
-        }
-
         let focus_handle = workspace
             .upgrade()
             .map(|w| w.read(cx).focus_handle(cx))
@@ -890,57 +813,6 @@ impl TitleBar {
             )
             .anchor(gpui::Anchor::TopLeft)
             .into_any_element()
-    }
-
-    fn render_recent_projects_popover(
-        &self,
-        display_name: String,
-        is_project_selected: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let workspace = self.workspace.clone();
-
-        let focus_handle = workspace
-            .upgrade()
-            .map(|w| w.read(cx).focus_handle(cx))
-            .unwrap_or_else(|| cx.focus_handle());
-
-        let window_project_groups: Vec<_> = self
-            .multi_workspace
-            .as_ref()
-            .and_then(|mw| mw.upgrade())
-            .map(|mw| mw.read(cx).project_group_keys())
-            .unwrap_or_default();
-
-        PopoverMenu::new("sidebar-title-recent-projects-menu")
-            .menu(move |window, cx| {
-                Some(recent_projects::RecentProjects::popover(
-                    workspace.clone(),
-                    window_project_groups.clone(),
-                    None,
-                    focus_handle.clone(),
-                    window,
-                    cx,
-                ))
-            })
-            .trigger_with_tooltip(
-                Button::new("project_name_trigger", display_name)
-                    .label_size(LabelSize::Small)
-                    .tab_index(0isize)
-                    .when(self.worktree_count(cx) > 1, |this| {
-                        this.end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                    })
-                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                    .when(!is_project_selected, |s| s.color(Color::Muted)),
-                move |_window, cx| {
-                    Tooltip::for_action("Recent Projects", &zed_actions::OpenRecent::default(), cx)
-                },
-            )
-            .anchor(gpui::Anchor::TopLeft)
     }
 
     fn render_worktree_and_branch(
@@ -1302,12 +1174,6 @@ impl TitleBar {
                 let user_store = user_store.clone();
                 let workspace = workspace.clone();
 
-                let ai_enabled = !project::DisableAiSettings::get_global(cx).disable_ai;
-                let current_layout = AgentSettings::get_layout(cx);
-                let is_editor = matches!(current_layout, WindowLayout::Editor(_));
-                let is_agent = matches!(current_layout, WindowLayout::Agent(_));
-                let is_custom = matches!(current_layout, WindowLayout::Custom(_));
-
                 ContextMenu::build(window, cx, |menu, _, _cx| {
                     menu.when(is_signed_in, |this| {
                         let username = username.clone();
@@ -1415,36 +1281,6 @@ impl TitleBar {
                         "Extensions",
                         zed_actions::Extensions::default().boxed_clone(),
                     )
-                    .when(ai_enabled, |menu| {
-                        menu.separator()
-                            .submenu("Panel Layout", move |menu, _window, _cx| {
-                                menu.toggleable_entry(
-                                    "Classic",
-                                    is_editor,
-                                    IconPosition::Start,
-                                    Some(UseClassicLayout.boxed_clone()),
-                                    move |window, cx| {
-                                        window.dispatch_action(UseClassicLayout.boxed_clone(), cx);
-                                    },
-                                )
-                                .toggleable_entry(
-                                    "Agentic",
-                                    is_agent,
-                                    IconPosition::Start,
-                                    Some(UseAgenticLayout.boxed_clone()),
-                                    move |window, cx| {
-                                        window.dispatch_action(UseAgenticLayout.boxed_clone(), cx);
-                                    },
-                                )
-                                .when(is_custom, |menu| {
-                                    menu.item(
-                                        ContextMenuEntry::new("Custom")
-                                            .toggleable(IconPosition::Start, true)
-                                            .disabled(true),
-                                    )
-                                })
-                            })
-                    })
                     .when(is_signed_in, |this| {
                         this.separator()
                             .action("Sign Out", client::SignOut.boxed_clone())
@@ -1477,16 +1313,15 @@ mod tests {
         AnyWindowHandle, Empty, EntityId, SystemWindowTab, SystemWindowTabController,
         TestAppContext, VisualTestContext,
     };
-    use platform_title_bar::SidebarWindowControls;
-    use settings::{SidebarSide, TitleBarVisibility};
+    use settings::TitleBarVisibility;
 
     #[gpui::test]
     async fn test_title_bar_visibility(cx: &mut TestAppContext) {
         let (workspace, cx) = init_test(TitleBarVisibility::Never, cx).await;
-        assert_eq!(chrome(&workspace, cx), Chrome::HIDDEN);
+        assert!(!title_bar_shown(&workspace, cx));
 
         set_visibility(Some(TitleBarVisibility::Always), cx);
-        assert_eq!(chrome(&workspace, cx), Chrome::SHOWN);
+        assert!(title_bar_shown(&workspace, cx));
         let title_bar = title_bar_id(&workspace, cx);
 
         cx.update_global::<SettingsStore, _>(|store, cx| {
@@ -1498,29 +1333,23 @@ mod tests {
         assert_eq!(title_bar_id(&workspace, cx), title_bar);
 
         toggle_fullscreen(&workspace, cx);
-        assert_eq!(
-            chrome(&workspace, cx),
-            Chrome {
-                title_bar: true,
-                ..Chrome::HIDDEN
-            }
-        );
+        assert!(title_bar_shown(&workspace, cx));
 
         set_visibility(Some(TitleBarVisibility::HideInFullScreen), cx);
-        assert_eq!(chrome(&workspace, cx), Chrome::HIDDEN);
+        assert!(!title_bar_shown(&workspace, cx));
 
         toggle_fullscreen(&workspace, cx);
-        assert_eq!(chrome(&workspace, cx), Chrome::SHOWN);
+        assert!(title_bar_shown(&workspace, cx));
 
         toggle_fullscreen(&workspace, cx);
-        assert_eq!(chrome(&workspace, cx), Chrome::HIDDEN);
+        assert!(!title_bar_shown(&workspace, cx));
 
         toggle_fullscreen(&workspace, cx);
         set_visibility(Some(TitleBarVisibility::Never), cx);
-        assert_eq!(chrome(&workspace, cx), Chrome::HIDDEN);
+        assert!(!title_bar_shown(&workspace, cx));
 
         set_visibility(None, cx);
-        assert_eq!(chrome(&workspace, cx), Chrome::SHOWN);
+        assert!(title_bar_shown(&workspace, cx));
     }
 
     #[gpui::test]
@@ -1544,51 +1373,17 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        assert_eq!(chrome(&workspace, cx), Chrome::HIDDEN);
+        assert!(!title_bar_shown(&workspace, cx));
         assert!(window_tabs_mounted(cx));
 
         set_visibility(Some(TitleBarVisibility::HideInFullScreen), cx);
-        assert_eq!(chrome(&workspace, cx), Chrome::SHOWN);
+        assert!(title_bar_shown(&workspace, cx));
         assert!(window_tabs_mounted(cx));
 
         toggle_fullscreen(&workspace, cx);
-        assert_eq!(chrome(&workspace, cx), Chrome::HIDDEN);
+        assert!(!title_bar_shown(&workspace, cx));
         assert!(window_tabs_mounted(cx));
     }
-
-    #[derive(Debug, PartialEq)]
-    struct Chrome {
-        title_bar: bool,
-        left_sidebar: SidebarWindowControls,
-        right_sidebar: SidebarWindowControls,
-    }
-
-    impl Chrome {
-        const SHOWN: Self = Self {
-            title_bar: true,
-            left_sidebar: SidebarWindowControls {
-                traffic_lights: cfg!(target_os = "macos"),
-                left: !cfg!(target_os = "macos"),
-                right: false,
-            },
-            right_sidebar: SidebarWindowControls {
-                traffic_lights: false,
-                left: false,
-                right: !cfg!(target_os = "macos"),
-            },
-        };
-        const HIDDEN: Self = Self {
-            title_bar: false,
-            left_sidebar: NO_WINDOW_CONTROLS,
-            right_sidebar: NO_WINDOW_CONTROLS,
-        };
-    }
-
-    const NO_WINDOW_CONTROLS: SidebarWindowControls = SidebarWindowControls {
-        traffic_lights: false,
-        left: false,
-        right: false,
-    };
 
     #[gpui::test]
     async fn test_delta_checkout_identity(cx: &mut TestAppContext) {
@@ -1685,12 +1480,8 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn chrome(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Chrome {
-        workspace.update_in(cx, |workspace, window, cx| Chrome {
-            title_bar: workspace.titlebar_item().is_some(),
-            left_sidebar: SidebarWindowControls::new(SidebarSide::Left, window, cx),
-            right_sidebar: SidebarWindowControls::new(SidebarSide::Right, window, cx),
-        })
+    fn title_bar_shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+        workspace.read_with(cx, |workspace, _| workspace.titlebar_item().is_some())
     }
 
     fn title_bar_id(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<EntityId> {

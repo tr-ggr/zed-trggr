@@ -47,7 +47,7 @@ You can mute/unmute your microphone via the microphone icon in the upper right-h
 After joining a channel, you can share a project over the channel via the `Share` button in the upper right-hand side of the window.
 This will allow channel members to edit the code hosted on your machine as though they had it checked out locally.
 
-When you edit someone else's project, your editor features still work: jump to definition, use AI features, and view diagnostics.
+When you edit someone else's project, your editor features still work: jump to definition and view diagnostics.
 For pairing, one person can implement while the other reads and validates nearby code.
 Because you keep your own local configuration, the session still feels like your normal setup.
 
