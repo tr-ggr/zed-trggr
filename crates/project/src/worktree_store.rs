@@ -150,12 +150,12 @@ impl WorktreePaths {
         self.paths.is_empty()
     }
 
-    /// The folder paths (for workspace matching / `threads_by_paths` index).
+    /// The folder paths (for workspace matching).
     pub fn folder_path_list(&self) -> &PathList {
         &self.paths
     }
 
-    /// The main worktree paths (for group key / `threads_by_main_paths` index).
+    /// The main worktree paths (for group key).
     pub fn main_worktree_path_list(&self) -> &PathList {
         &self.main_paths
     }

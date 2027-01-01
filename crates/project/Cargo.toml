@@ -44,8 +44,6 @@ buffer_diff.workspace = true
 client.workspace = true
 clock.workspace = true
 collections.workspace = true
-context_server.workspace = true
-credentials_provider.workspace = true
 dap.workspace = true
 encoding_rs.workspace = true
 extension.workspace = true
@@ -57,7 +55,6 @@ fuzzy.workspace = true
 fuzzy_nucleo.workspace = true
 git.workspace = true
 git_hosting_providers.workspace = true
-github_releases.workspace = true
 globset.workspace = true
 gpui.workspace = true
 http_client.workspace = true
@@ -73,7 +70,6 @@ node_runtime.workspace = true
 parking_lot.workspace = true
 path.workspace = true
 paths.workspace = true
-percent-encoding.workspace = true
 postage.workspace = true
 prettier.workspace = true
 rand.workspace = true
@@ -107,7 +103,6 @@ watch.workspace = true
 wax.workspace = true
 which.workspace = true
 worktree.workspace = true
-zed_credentials_provider.workspace = true
 zeroize.workspace = true
 zlog.workspace = true
 ztracing.workspace = true
@@ -115,7 +110,6 @@ ztracing.workspace = true
 [dev-dependencies]
 client = { workspace = true, features = ["test-support"] }
 collections = { workspace = true, features = ["test-support"] }
-context_server = { workspace = true, features = ["test-support"] }
 buffer_diff = { workspace = true, features = ["test-support"] }
 ctor.workspace = true
 dap = { workspace = true, features = ["test-support"] }

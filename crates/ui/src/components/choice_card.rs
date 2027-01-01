@@ -310,11 +310,11 @@ impl Component for ChoiceCard {
                         "Radio",
                         Self::radio(
                             "choice-radio-long-text",
-                            "Allow the agent to read and modify every file in this project, including files ignored by version control",
+                            "Allow the extension to read and modify every file in this project, including files ignored by version control",
                             true,
                         )
                         .description(
-                            "The agent will be able to create, edit, and delete files without asking for confirmation each time. You can revoke this permission at any point from the agent settings.",
+                            "The extension will be able to create, edit, and delete files without asking for confirmation each time. You can revoke this permission at any point from the extension settings.",
                         )
                         .into_any_element(),
                     ),

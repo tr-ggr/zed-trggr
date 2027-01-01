@@ -1,7 +1,7 @@
 use super::{SerializedAxis, SerializedWindowBounds};
 use crate::{
     Member, Pane, PaneAxis, SerializableItemRegistry, Workspace, WorkspaceId, item::ItemHandle,
-    multi_workspace::SerializedProjectGroupState, path_list::PathList,
+    path_list::PathList,
 };
 use anyhow::{Context, Result};
 use async_recursion::async_recursion;
@@ -59,42 +59,28 @@ pub struct SessionWorkspace {
 pub struct SerializedProjectGroup {
     pub path_list: SerializedPathList,
     pub(crate) location: SerializedWorkspaceLocation,
-    #[serde(default = "default_expanded")]
-    pub expanded: bool,
-}
-
-fn default_expanded() -> bool {
-    true
 }
 
 impl SerializedProjectGroup {
-    pub fn from_group(key: &ProjectGroupKey, expanded: bool) -> Self {
+    pub fn from_group(key: &ProjectGroupKey) -> Self {
         Self {
             path_list: key.path_list().serialize(),
             location: match key.host().cloned() {
                 Some(host) => SerializedWorkspaceLocation::Remote(host),
                 None => SerializedWorkspaceLocation::Local,
             },
-            expanded,
-        }
-    }
-
-    pub fn into_restored_state(self) -> SerializedProjectGroupState {
-        let path_list = PathList::deserialize(&self.path_list);
-        let host = match self.location {
-            SerializedWorkspaceLocation::Local => None,
-            SerializedWorkspaceLocation::Remote(opts) => Some(opts),
-        };
-        SerializedProjectGroupState {
-            key: ProjectGroupKey::new(host, path_list),
-            expanded: self.expanded,
         }
     }
 }
 
 impl From<SerializedProjectGroup> for ProjectGroupKey {
     fn from(value: SerializedProjectGroup) -> Self {
-        value.into_restored_state().key
+        let path_list = PathList::deserialize(&value.path_list);
+        let host = match value.location {
+            SerializedWorkspaceLocation::Local => None,
+            SerializedWorkspaceLocation::Remote(options) => Some(options),
+        };
+        ProjectGroupKey::new(host, path_list)
     }
 }
 
@@ -102,16 +88,12 @@ impl From<SerializedProjectGroup> for ProjectGroupKey {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct MultiWorkspaceState {
     pub active_workspace_id: Option<WorkspaceId>,
-    pub sidebar_open: bool,
     #[serde(alias = "project_group_keys")]
     pub project_groups: Vec<SerializedProjectGroup>,
-    #[serde(default)]
-    pub sidebar_state: Option<String>,
 }
 
 /// The serialized state of a single MultiWorkspace window from a previous session:
-/// the active workspace to restore plus window-level state (project group keys,
-/// sidebar).
+/// the active workspace to restore plus window-level state (project group keys).
 #[derive(Debug, Clone)]
 pub struct SerializedMultiWorkspace {
     pub active_workspace: SessionWorkspace,

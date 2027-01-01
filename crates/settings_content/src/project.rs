@@ -14,7 +14,7 @@ use util::serde::default_true;
 
 use crate::{
     AllLanguageSettingsContent, DelayMs, ExtendingVec, ParseStatus, ProjectTerminalSettingsContent,
-    RootUserSettings, SaturatingBool, SplicingVec, fallible_options,
+    RootUserSettings, SplicingVec, fallible_options,
 };
 
 #[with_fallible_options]
@@ -65,34 +65,19 @@ pub struct ProjectSettingsContent {
     #[serde(default)]
     pub dap: HashMap<Arc<str>, DapSettingsContent>,
 
-    /// Settings for context servers used for AI-related features.
-    #[serde(default)]
-    pub context_servers: HashMap<Arc<str>, ContextServerSettingsContent>,
-
-    /// Default timeout in seconds for context server tool calls.
-    /// Can be overridden per-server in context_servers configuration.
-    ///
-    /// Default: 60
-    pub context_server_timeout: Option<u64>,
-
     /// Configuration for how direnv configuration should be loaded
     pub load_direnv: Option<DirenvSettings>,
 
     /// The list of custom Git hosting providers.
     pub git_hosting_providers: Option<ExtendingVec<GitHostingProviderConfig>>,
-
-    /// Whether to disable all AI features in Zed.
-    ///
-    /// Default: false
-    pub disable_ai: Option<SaturatingBool>,
 }
 
 crate::fallible_options::flattened_deserialize!(ProjectSettingsContent {
     sections: { all_languages, worktree },
     options: {
-        terminal, context_server_timeout, load_direnv, git_hosting_providers, disable_ai,
+        terminal, load_direnv, git_hosting_providers,
     },
-    defaults: { lsp, dap, context_servers },
+    defaults: { lsp, dap },
 });
 
 /// When to scan content of linked directories.

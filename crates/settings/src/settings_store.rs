@@ -781,7 +781,7 @@ impl SettingsStore {
         include_target_file: bool,
     ) -> (SettingsFile, Option<T>) {
         // todo(settings_ui): Add a metadata field for overriding the "overrides" tag, for contextually different settings
-        //  e.g. disable AI isn't overridden, or a vec that gets extended instead or some such
+        //  e.g. a vec that gets extended instead or some such
 
         // todo(settings_ui) cache all files
         let all_files = self.get_all_files();
@@ -1085,26 +1085,6 @@ impl SettingsStore {
         settings_content: Option<&str>,
         cx: &mut App,
     ) -> std::result::Result<(), InvalidSettingsError> {
-        self.set_local_settings_with_filter(root_id, path, kind, settings_content, |_| {}, cx)
-    }
-
-    /// Like [`Self::set_local_settings`], but calls `filter` on project
-    /// settings after migration and parsing, before storing them or merging
-    /// them with user settings.
-    ///
-    /// This lets callers discard project overrides without affecting the user's
-    /// own settings. For example, collab guests discard host-defined MCP
-    /// servers. The filter is not called for deletions or `EditorConfig`
-    /// updates.
-    pub fn set_local_settings_with_filter(
-        &mut self,
-        root_id: WorktreeId,
-        path: LocalSettingsPath,
-        kind: LocalSettingsKind,
-        settings_content: Option<&str>,
-        filter: impl FnOnce(&mut ProjectSettingsContent),
-        cx: &mut App,
-    ) -> std::result::Result<(), InvalidSettingsError> {
         let content = settings_content
             .map(|content| content.trim())
             .filter(|content| !content.is_empty());
@@ -1157,9 +1137,7 @@ impl SettingsStore {
                         message: error,
                     }),
                 }?;
-                if let Some(mut new_settings) = new_settings {
-                    filter(&mut new_settings);
-
+                if let Some(new_settings) = new_settings {
                     match self.local_settings.entry((root_id, directory_path)) {
                         btree_map::Entry::Vacant(v) => {
                             v.insert(SettingsContent {
@@ -1443,53 +1421,6 @@ impl SettingsStore {
             }
             merged.merge_from_option(self.server_settings.as_deref());
 
-            // Merge `disable_ai` from all project/local settings into the global value.
-            // Since `SaturatingBool` uses OR logic, if any project has `disable_ai: true`,
-            // the global value will be true. This allows project-level `disable_ai` to
-            // affect the global setting used by UI elements without file context.
-            for local_settings in self.local_settings.values() {
-                merged
-                    .project
-                    .disable_ai
-                    .merge_from(&local_settings.project.disable_ai);
-            }
-
-            self.merged_settings = Rc::new(merged);
-
-            for setting_value in self.setting_values.values_mut() {
-                let value = setting_value.from_settings(&self.merged_settings);
-                setting_value.set_global_value(value);
-            }
-        } else {
-            // When only a local path changed, we still need to recompute the global
-            // `disable_ai` value since it depends on all local settings.
-            let mut merged = (*self.merged_settings).clone();
-            // Reset disable_ai to compute fresh from base settings
-            merged.project.disable_ai = self.default_settings.project.disable_ai;
-            if let Some(global) = &self.global_settings {
-                merged
-                    .project
-                    .disable_ai
-                    .merge_from(&global.project.disable_ai);
-            }
-            if let Some(user) = &self.user_settings {
-                merged
-                    .project
-                    .disable_ai
-                    .merge_from(&user.content.project.disable_ai);
-            }
-            if let Some(server) = &self.server_settings {
-                merged
-                    .project
-                    .disable_ai
-                    .merge_from(&server.project.disable_ai);
-            }
-            for local_settings in self.local_settings.values() {
-                merged
-                    .project
-                    .disable_ai
-                    .merge_from(&local_settings.project.disable_ai);
-            }
             self.merged_settings = Rc::new(merged);
 
             for setting_value in self.setting_values.values_mut() {
@@ -2380,6 +2311,73 @@ mod tests {
         }"#
             .unindent(),
             cx,
+        );
+    }
+
+    #[gpui::test]
+    fn test_settings_of_removed_ai_features_are_ignored(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &test_settings());
+        store.register_setting::<AutoUpdateSetting>();
+        store.register_setting::<DefaultLanguageSettings>();
+
+        let old_settings = r#"{
+            "auto_update": false,
+            "tab_size": 7,
+            "disable_ai": false,
+            "agent": {
+                "enabled": true,
+                "dock": "right",
+                "default_model": { "provider": "anthropic", "model": "some-model" },
+                "tool_permissions": { "default": "allow" }
+            },
+            "agent_servers": { "claude": { "command": "claude", "args": [] } },
+            "agent_ui_font_size": 15,
+            "agent_buffer_font_size": 12,
+            "context_servers": { "files": { "command": "npx", "args": ["files"] } },
+            "language_models": { "ollama": { "api_url": "http://localhost:11434" } },
+            "edit_predictions": { "provider": "copilot", "mode": "eager" },
+            "show_edit_predictions": true,
+            "features": { "edit_prediction_provider": "zed" },
+            "languages": {
+                "Rust": { "show_edit_predictions": false, "edit_predictions_disabled_in": ["comment"] }
+            },
+            "telemetry": { "metrics": false, "anthropic_retention": true },
+            "toolbar": { "agent_review": true }
+        }"#;
+
+        assert_eq!(
+            store.set_user_settings(old_settings, cx).parse_status,
+            ParseStatus::Success
+        );
+        assert!(!store.get::<AutoUpdateSetting>(None).auto_update);
+        assert_eq!(store.get::<DefaultLanguageSettings>(None).tab_size.get(), 7);
+
+        let project_settings = r#"{
+            "tab_size": 3,
+            "disable_ai": true,
+            "agent": { "enabled": false },
+            "context_servers": { "files": { "command": "npx" } },
+            "edit_predictions": { "disabled_globs": ["**/.env"] }
+        }"#;
+        store
+            .set_local_settings(
+                WorktreeId::from_usize(1),
+                LocalSettingsPath::InWorktree(rel_path("root").into()),
+                LocalSettingsKind::Settings,
+                Some(project_settings),
+                cx,
+            )
+            .unwrap();
+        let location = SettingsLocation {
+            worktree_id: WorktreeId::from_usize(1),
+            path: rel_path("root/file.rs"),
+        };
+        assert_eq!(
+            store
+                .get::<DefaultLanguageSettings>(Some(location))
+                .tab_size
+                .get(),
+            3
         );
     }
 
@@ -3418,51 +3416,6 @@ mod tests {
         }
 
         Ok(())
-    }
-
-    #[gpui::test]
-    fn test_agent_profile_tool_schema(cx: &mut App) {
-        SettingsStore::test(cx);
-
-        let schema = SettingsStore::json_schema(&SettingsJsonSchemaParams {
-            language_names: &[],
-            font_names: &[],
-            theme_names: &[],
-            icon_theme_names: &[],
-            lsp_adapter_names: &[],
-            action_names: &[],
-            action_documentation: &HashMap::default(),
-            deprecations: &HashMap::default(),
-            deprecation_messages: &HashMap::default(),
-        });
-        let tools = schema
-            .pointer("/$defs/AgentProfileContent/properties/tools")
-            .expect("agent profile tools schema should exist");
-        let properties = tools
-            .get("properties")
-            .and_then(Value::as_object)
-            .expect("agent profile tools should have named properties");
-        let boolean_schema = serde_json::json!({ "type": "boolean" });
-        for tool_schema in properties.values() {
-            assert_eq!(tool_schema, &boolean_schema);
-        }
-        assert_eq!(tools.get("additionalProperties"), Some(&Value::Bool(false)));
-
-        let defaults: Value = crate::parse_json_with_comments(default_settings().as_ref())
-            .expect("default settings should parse");
-        for profile in ["write", "ask"] {
-            let path = format!("/agent/profiles/{profile}/tools");
-            let default_tools = defaults
-                .pointer(&path)
-                .and_then(Value::as_object)
-                .expect("built-in profile should have tools");
-            for tool_name in default_tools.keys() {
-                assert!(
-                    properties.contains_key(tool_name),
-                    "{profile} tool {tool_name} should be suggested in the schema"
-                );
-            }
-        }
     }
 
     #[gpui::test]

@@ -14,10 +14,9 @@ use async_trait::async_trait;
 use client::{AnyProtoClient, TypedEnvelope, proto};
 use collections::{BTreeMap, HashMap, HashSet};
 use extension::{
-    BuildTaskTemplate, CodeLabel, Command, Completion, ContextServerConfiguration,
-    DebugAdapterBinary, DebugRequest, DebugScenario, DebugTaskDefinition, Extension,
-    ExtensionHostProxy, KeyValueStoreDelegate, LibManifestEntry, ProjectDelegate,
-    StartDebuggingRequestArgumentsRequest, Symbol, WorktreeDelegate,
+    BuildTaskTemplate, CodeLabel, Command, Completion, DebugAdapterBinary, DebugRequest,
+    DebugScenario, DebugTaskDefinition, Extension, ExtensionHostProxy, KeyValueStoreDelegate,
+    LibManifestEntry, StartDebuggingRequestArgumentsRequest, Symbol, WorktreeDelegate,
 };
 use fs::{FakeFs, Fs, RealFs, RemoveOptions};
 use futures::{AsyncReadExt, FutureExt, StreamExt, io::BufReader};
@@ -4287,22 +4286,6 @@ impl Extension for FakeExtension {
         _language_server_id: LanguageServerName,
         _symbols: Vec<Symbol>,
     ) -> anyhow::Result<Vec<Option<CodeLabel>>> {
-        anyhow::bail!("not supported by FakeExtension")
-    }
-
-    async fn context_server_command(
-        &self,
-        _context_server_id: Arc<str>,
-        _project: Arc<dyn ProjectDelegate>,
-    ) -> anyhow::Result<Command> {
-        anyhow::bail!("not supported by FakeExtension")
-    }
-
-    async fn context_server_configuration(
-        &self,
-        _context_server_id: Arc<str>,
-        _project: Arc<dyn ProjectDelegate>,
-    ) -> anyhow::Result<Option<ContextServerConfiguration>> {
         anyhow::bail!("not supported by FakeExtension")
     }
 

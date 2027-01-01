@@ -5,7 +5,6 @@ mod terminal_path_like_target;
 pub mod terminal_scrollbar;
 mod terminal_tabs;
 
-use agent_settings::AgentSettings;
 use editor::{
     Editor, EditorSettings, actions::SelectAll, blink_manager::BlinkManager,
     ui_scrollbar_settings_from_raw,
@@ -60,7 +59,6 @@ use workspace::{
         Direction, SearchEvent, SearchOptions, SearchToken, SearchableItem, SearchableItemHandle,
     },
 };
-use zed_actions::agent::AddSelectionToThread;
 
 struct ImeState {
     marked_text: String,
@@ -349,7 +347,7 @@ impl TerminalView {
     /// Explicitly override whether workspace-specific context menu actions (e.g. creating or
     /// closing terminal tabs) are shown.
     ///
-    /// This lets hosts that aren't workspace panes (such as the agent panel) hide these
+    /// This lets hosts that aren't workspace panes hide these
     /// actions without `terminal_view` needing to know about those hosts. When never called,
     /// visibility is derived from the terminal's `mode`.
     pub fn set_show_workspace_actions(&mut self, show: bool, cx: &mut Context<Self>) {
@@ -556,7 +554,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let context_menu = ContextMenu::build(window, cx, |menu, _, cx| {
+        let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
             menu.context(self.focus_handle.clone())
                 .when(self.shows_workspace_actions(), |menu| {
                     menu.action("New Terminal", Box::new(NewTerminal::default()))
@@ -582,16 +580,6 @@ impl TerminalView {
                 .when(
                     !self.read_only && !matches!(self.mode, TerminalMode::Embedded { .. }),
                     |menu| menu.action("Clear", Box::new(Clear)),
-                )
-                .when(
-                    has_selection
-                        && self.shows_workspace_actions()
-                        && !matches!(self.mode, TerminalMode::Embedded { .. })
-                        && AgentSettings::try_get(cx).is_some_and(|settings| settings.enabled(cx)),
-                    |menu| {
-                        menu.separator()
-                            .action("Add to Agent Thread", Box::new(AddSelectionToThread))
-                    },
                 )
                 .when(self.shows_workspace_actions(), |menu| {
                     menu.separator().action(
@@ -861,7 +849,7 @@ impl TerminalView {
     }
 
     pub fn should_show_cursor(&self, focused: bool, cx: &mut Context<Self>) -> bool {
-        // Hide cursor when in embedded mode and not focused (read-only output like Agent panel)
+        // Hide cursor when in embedded mode and not focused (read-only output)
         if let TerminalMode::Embedded { .. } = &self.mode {
             if !focused {
                 return false;
@@ -2405,48 +2393,6 @@ mod tests {
                 expected
             );
         });
-    }
-
-    #[gpui::test]
-    async fn add_to_agent_thread_menu_requires_selection_and_enabled_agent(
-        cx: &mut TestAppContext,
-    ) {
-        use settings::SaturatingBool;
-
-        let (project, _, window_handle) = init_test_with_window(cx).await;
-        cx.update(|cx| {
-            project::DisableAiSettings::register(cx);
-            AgentSettings::register(cx);
-        });
-        let (_, _, terminal_view) =
-            add_display_only_terminal(&project, window_handle, true, true, cx);
-        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
-        let mut open_menu = |has_selection, agent_enabled, disable_ai| {
-            cx.update(|window, cx| {
-                SettingsStore::update_global(cx, |store, cx| {
-                    store.update_user_settings(cx, |settings| {
-                        settings.agent.get_or_insert_default().enabled = Some(agent_enabled);
-                        settings.project.disable_ai = Some(SaturatingBool(disable_ai));
-                    });
-                });
-                terminal_view.update(cx, |view, cx| {
-                    view.deploy_context_menu(
-                        gpui::point(px(10.), px(10.)),
-                        has_selection,
-                        window,
-                        cx,
-                    );
-                });
-            });
-            cx.run_until_parked();
-            assert!(cx.debug_bounds("MENU_ITEM-Copy").is_some());
-            cx.debug_bounds("MENU_ITEM-Add to Agent Thread").is_some()
-        };
-
-        assert!(open_menu(true, true, false));
-        assert!(!open_menu(false, true, false));
-        assert!(!open_menu(true, false, false));
-        assert!(!open_menu(true, true, true));
     }
 
     #[gpui::test]

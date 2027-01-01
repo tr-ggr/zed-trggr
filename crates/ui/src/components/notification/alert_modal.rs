@@ -224,7 +224,6 @@ Review .zed/settings.json for any extensions or commands configured by this proj
                                     .child(Label::new("Restricted mode prevents:").color(Color::Muted))
                                     .child(ListBulletItem::new("Project settings from being applied"))
                                     .child(ListBulletItem::new("Language servers from running"))
-                                    .child(ListBulletItem::new("MCP integrations from installing"))
                             )
                             .footer(
                                 h_flex()

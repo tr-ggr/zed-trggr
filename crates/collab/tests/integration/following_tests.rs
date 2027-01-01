@@ -1949,7 +1949,6 @@ fn pane_summaries(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> 
             .map(|pane| {
                 let leader = match workspace.leader_for_pane(pane) {
                     Some(CollaboratorId::PeerId(peer_id)) => Some(peer_id),
-                    Some(CollaboratorId::Agent) => unimplemented!(),
                     None => None,
                 };
                 let active = pane == active_pane;

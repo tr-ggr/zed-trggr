@@ -1367,8 +1367,7 @@ impl Element for TerminalElement {
                 // Calculate the intersection of the terminal's bounds with the current
                 // content mask (the visible viewport after all parent clipping).
                 // This allows us to only render cells that are actually visible, which is
-                // critical for performance when terminals are inside scrollable containers
-                // like the Agent Panel thread view.
+                // critical for performance when terminals are inside scrollable containers.
                 //
                 // This optimization is analogous to the editor optimization in PR #45077
                 // which fixed performance issues with large AutoHeight editors inside Lists.

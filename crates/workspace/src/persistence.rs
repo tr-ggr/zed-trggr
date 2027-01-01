@@ -3093,7 +3093,7 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project1.clone(), window, cx));
 
         multi_workspace.update(cx, |mw, cx| {
-            mw.open_sidebar(cx);
+            mw.retain_active_workspace(cx);
         });
 
         multi_workspace.update_in(cx, |mw, _, cx| {
@@ -5555,8 +5555,6 @@ mod tests {
             MultiWorkspaceState {
                 active_workspace_id: Some(WorkspaceId(2)),
                 project_groups: vec![],
-                sidebar_open: true,
-                sidebar_state: None,
             },
         )
         .await;
@@ -5567,8 +5565,6 @@ mod tests {
             MultiWorkspaceState {
                 active_workspace_id: Some(WorkspaceId(3)),
                 project_groups: vec![],
-                sidebar_open: false,
-                sidebar_state: None,
             },
         )
         .await;
@@ -5606,23 +5602,20 @@ mod tests {
         // Should produce 3 results: window 10, window 20, and the orphan.
         assert_eq!(results.len(), 3);
 
-        // Window 10: active_workspace_id = 2 picks workspace 2 (paths /b), sidebar open.
+        // Window 10: active_workspace_id = 2 picks workspace 2 (paths /b).
         let group_10 = &results[0];
         assert_eq!(group_10.active_workspace.workspace_id, WorkspaceId(2));
         assert_eq!(group_10.state.active_workspace_id, Some(WorkspaceId(2)));
-        assert_eq!(group_10.state.sidebar_open, true);
 
-        // Window 20: active_workspace_id = 3 picks workspace 3 (paths /c), sidebar closed.
+        // Window 20: active_workspace_id = 3 picks workspace 3 (paths /c).
         let group_20 = &results[1];
         assert_eq!(group_20.active_workspace.workspace_id, WorkspaceId(3));
         assert_eq!(group_20.state.active_workspace_id, Some(WorkspaceId(3)));
-        assert_eq!(group_20.state.sidebar_open, false);
 
         // Orphan: no active_workspace_id, falls back to first workspace (id 4).
         let group_none = &results[2];
         assert_eq!(group_none.active_workspace.workspace_id, WorkspaceId(4));
         assert_eq!(group_none.state.active_workspace_id, None);
-        assert_eq!(group_none.state.sidebar_open, false);
     }
 
     #[gpui::test]
@@ -6149,7 +6142,7 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project1.clone(), window, cx));
 
         multi_workspace.update(cx, |mw, cx| {
-            mw.open_sidebar(cx);
+            mw.retain_active_workspace(cx);
         });
 
         multi_workspace.update_in(cx, |mw, _, cx| {
@@ -6250,7 +6243,7 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project1.clone(), window, cx));
 
         multi_workspace.update(cx, |mw, cx| {
-            mw.open_sidebar(cx);
+            mw.retain_active_workspace(cx);
         });
 
         multi_workspace.update_in(cx, |mw, _, cx| {
@@ -6355,7 +6348,7 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project1.clone(), window, cx));
 
         multi_workspace.update(cx, |mw, cx| {
-            mw.open_sidebar(cx);
+            mw.retain_active_workspace(cx);
         });
 
         multi_workspace.update_in(cx, |mw, _, cx| {
@@ -6442,9 +6435,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_close_window_quit_app_preserves_all_sidebar_workspaces(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    async fn test_close_window_quit_app_preserves_all_workspaces(cx: &mut gpui::TestAppContext) {
         crate::tests::init_test(cx);
 
         cx.update_global::<settings::SettingsStore, ()>(|store, cx| {
@@ -6468,7 +6459,7 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project1.clone(), window, cx));
 
         multi_workspace.update(cx, |mw, cx| {
-            mw.open_sidebar(cx);
+            mw.retain_active_workspace(cx);
         });
 
         let session_id = format!("close-quit-session-{}", Uuid::new_v4());
@@ -6531,7 +6522,7 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project1.clone(), window, cx));
 
         multi_workspace.update(cx, |mw, cx| {
-            mw.open_sidebar(cx);
+            mw.retain_active_workspace(cx);
         });
 
         let session_id = format!("close-default-session-{}", Uuid::new_v4());
@@ -7438,7 +7429,7 @@ mod tests {
             .add_window_view(|window, cx| MultiWorkspace::test_new(project_2.clone(), window, cx));
 
         multi_workspace.update(cx, |mw, cx| {
-            mw.open_sidebar(cx);
+            mw.retain_active_workspace(cx);
         });
 
         multi_workspace.update_in(cx, |mw, window, cx| {
@@ -7571,11 +7562,11 @@ mod tests {
 
         // Create a multi-workspace with project A, then add B and C.
         // project_groups stores newest first: [C, B, A].
-        // Sidebar displays in the same order: C (top), B (middle), A (bottom).
+        // The groups have this order: C (top), B (middle), A (bottom).
         let (multi_workspace, cx) = cx
             .add_window_view(|window, cx| MultiWorkspace::test_new(project_a.clone(), window, cx));
 
-        multi_workspace.update(cx, |mw, cx| mw.open_sidebar(cx));
+        multi_workspace.update(cx, |mw, cx| mw.retain_active_workspace(cx));
 
         let workspace_b = multi_workspace.update_in(cx, |mw, window, cx| {
             mw.test_add_workspace(project_b.clone(), window, cx)
@@ -7596,7 +7587,7 @@ mod tests {
         cx.run_until_parked();
 
         // --- Remove group B (the middle one). ---
-        // In the sidebar [C, B, A], "below" B is A.
+        // In the order [C, B, A], "below" B is A.
         multi_workspace.update_in(cx, |mw, window, cx| {
             mw.remove_project_group(&key_b, window, cx)
                 .detach_and_log_err(cx);
@@ -7614,7 +7605,7 @@ mod tests {
             "After removing the middle group, should fall back to the group below (A)"
         );
 
-        // After removing B, keys = [A, C], sidebar = [C, A].
+        // After removing B, keys = [A, C], order = [C, A].
         // Activate workspace A (the bottom) so removing it tests the
         // "fall back upward" path.
         let workspace_a =
@@ -7624,7 +7615,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        // --- Remove group A (the bottom one in sidebar). ---
+        // --- Remove group A (the bottom one). ---
         // Nothing below A, so should fall back upward to C.
         multi_workspace.update_in(cx, |mw, window, cx| {
             mw.remove_project_group(&key_a, window, cx)
@@ -7682,7 +7673,7 @@ mod tests {
         let (multi_workspace, cx) = cx
             .add_window_view(|window, cx| MultiWorkspace::test_new(project_a.clone(), window, cx));
 
-        multi_workspace.update(cx, |mw, cx| mw.open_sidebar(cx));
+        multi_workspace.update(cx, |mw, cx| mw.retain_active_workspace(cx));
 
         let workspace_b = multi_workspace.update_in(cx, |mw, window, cx| {
             mw.test_add_workspace(project_b.clone(), window, cx)

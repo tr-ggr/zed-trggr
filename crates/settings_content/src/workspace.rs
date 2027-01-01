@@ -473,9 +473,9 @@ impl CloseWindowWhenNoItems {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum CliDefaultOpenBehavior {
-    /// Open directories as a new workspace in the current Zed window's sidebar.
+    /// Reuse an existing window for projects that are already open and for files.
     #[default]
-    #[strum(serialize = "Add to Existing Window")]
+    #[strum(serialize = "Reuse Existing Window")]
     ExistingWindow,
     /// Open paths in a new window unless they are subpaths of an existing project.
     #[strum(serialize = "Open a New Window")]
@@ -500,7 +500,7 @@ pub enum CliDefaultOpenBehavior {
 pub enum DefaultOpenBehavior {
     /// Open projects in the current Zed window.
     #[default]
-    #[strum(serialize = "Add to Existing Window")]
+    #[strum(serialize = "Open in Existing Window")]
     ExistingWindow,
     /// Open projects in a new window.
     #[strum(serialize = "Open a New Window")]

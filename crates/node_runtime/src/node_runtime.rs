@@ -1666,10 +1666,10 @@ mod tests {
         .expect("package metadata");
 
         let bill = ResourceExecutionBill {
-            root: ExecutionBillRoot::AgentServer {
-                name: "test-agent".into(),
+            root: ExecutionBillRoot::LanguageServer {
+                name: "test-server".into(),
             },
-            reasoning: vec!["Install the agent".into()],
+            reasoning: vec!["Install the language server".into()],
             source: None,
         };
         let allow = Rc::new(Cell::new(false));
