@@ -5981,11 +5981,12 @@ mod tests {
 
             focus(cx);
             cx.simulate_keystrokes("secondary-shift-f");
+            cx.simulate_input("hello");
             workspace.update_in(cx, |workspace, window, cx| {
                 let search = workspace
                     .active_item_as::<search::ProjectSearchView>(cx)
                     .expect("project search should be open");
-                assert!(search.focus_handle(cx).contains_focused(window, cx));
+                assert_eq!(search.read(cx).search_query_text(cx), "hello");
                 workspace.active_pane().update(cx, |pane, cx| {
                     pane.remove_item(search.entity_id(), false, false, window, cx);
                 });
