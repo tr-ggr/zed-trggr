@@ -428,7 +428,6 @@ impl Client {
     pub fn teardown(&self) {
         let mut state = self.state.write();
         state._reconnect_task.take();
-        state._cloud_connection_task.take();
         self.handler_set.lock().clear();
         self.peer.teardown();
     }
