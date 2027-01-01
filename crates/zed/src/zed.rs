@@ -3240,8 +3240,7 @@ mod tests {
         .unwrap();
         assert_eq!(cx.update(|cx| cx.windows().len()), 1);
 
-        // Opening a directory with default options adds to the existing window
-        // rather than creating a new one.
+        // Opening a directory that is not a project yet opens it in its own window.
         cx.update(|cx| {
             open_paths(
                 &[PathBuf::from(path!("/root/dir2"))],
@@ -3252,7 +3251,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
 
         // Opening a directory already in a worktree with -n creates a new window.
         cx.update(|cx| {
@@ -3268,7 +3267,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 3);
 
         // Opening a directory NOT in any worktree with -n creates a new window.
         cx.update(|cx| {
@@ -3284,7 +3283,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(cx.update(|cx| cx.windows().len()), 3);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 4);
     }
 
     #[gpui::test]
@@ -6272,7 +6271,6 @@ mod tests {
                 "lsp_tool",
                 "markdown",
                 "menu",
-                "multi_workspace",
                 "new_process_modal",
                 "notebook",
                 "onboarding",
@@ -7589,13 +7587,19 @@ mod tests {
             })
             .unwrap();
 
-        window_a
-            .update(cx, |multi_workspace, window, cx| {
-                multi_workspace.open_project(vec![dir2.into()], OpenMode::Activate, window, cx)
-            })
-            .unwrap()
-            .await
-            .expect("failed to open second workspace into window A");
+        cx.update(|cx| {
+            Workspace::new_local(
+                vec![dir2.into()],
+                app_state.clone(),
+                Some(window_a),
+                None,
+                None,
+                OpenMode::Add,
+                cx,
+            )
+        })
+        .await
+        .expect("failed to open second workspace into window A");
         cx.run_until_parked();
 
         let workspace::OpenResult {
@@ -7621,16 +7625,9 @@ mod tests {
             })
             .unwrap();
 
-        // Currently dir2 is active because it was added last.
-        // So, switch window_a's active workspace to dir1 (index 0).
-        // This sets up a non-trivial assertion: after restore, dir1 should
-        // still be active rather than whichever workspace happened to restore last.
-        window_a
-            .update(cx, |multi_workspace, window, cx| {
-                let workspace = multi_workspace.workspaces().next().unwrap().clone();
-                multi_workspace.activate(workspace, None, window, cx);
-            })
-            .unwrap();
+        // dir1 stays active although dir2 was added last, so that after restore
+        // dir1 should still be active rather than whichever workspace happened to
+        // restore last.
 
         cx.run_until_parked();
         flush_workspace_serialization(&window_a, cx).await;
@@ -7799,13 +7796,26 @@ mod tests {
             })
             .unwrap();
 
+        let second_workspace = cx
+            .update(|cx| {
+                Workspace::new_local(
+                    vec![dir2.into()],
+                    app_state.clone(),
+                    Some(window),
+                    None,
+                    None,
+                    OpenMode::Add,
+                    cx,
+                )
+            })
+            .await
+            .expect("failed to open second workspace")
+            .workspace;
         window
             .update(cx, |multi_workspace, window, cx| {
-                multi_workspace.open_project(vec![dir2.into()], OpenMode::Activate, window, cx)
+                multi_workspace.activate(second_workspace, None, window, cx);
             })
-            .unwrap()
-            .await
-            .expect("failed to open second workspace");
+            .unwrap();
         cx.run_until_parked();
 
         // Focus dir1 (the first workspace). dir2 was activated last when it was
@@ -9257,30 +9267,23 @@ mod tests {
         .await
         .window;
         window
-            .update(cx, |multi_workspace, window, cx| {
-                multi_workspace.open_project(
-                    vec![path!("/other").into()],
-                    OpenMode::Add,
-                    window,
-                    cx,
-                )
-            })
-            .unwrap()
-            .await
-            .unwrap();
-        window
-            .update(cx, |multi_workspace, window, cx| {
-                let project_workspace = multi_workspace
-                    .workspaces()
-                    .find(|workspace| {
-                        workspace.read(cx).root_paths(cx)
-                            == [Arc::from(Path::new(path!("/project")))]
-                    })
-                    .unwrap()
-                    .clone();
-                multi_workspace.activate(project_workspace, None, window, cx);
+            .update(cx, |multi_workspace, _, cx| {
+                multi_workspace.retain_active_workspace(cx)
             })
             .unwrap();
+        cx.update(|cx| {
+            Workspace::new_local(
+                vec![path!("/other").into()],
+                app_state.clone(),
+                Some(window),
+                None,
+                None,
+                OpenMode::Add,
+                cx,
+            )
+        })
+        .await
+        .unwrap();
         cx.run_until_parked();
         let project_key = ProjectGroupKey::new(None, PathList::new(&[path!("/project")]));
         let other_key = ProjectGroupKey::new(None, PathList::new(&[path!("/other")]));

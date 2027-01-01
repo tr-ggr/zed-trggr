@@ -817,7 +817,7 @@ impl InlayMap {
                         &text,
                     )
                 } else {
-                    Inlay::mock_hint(
+                    Inlay::debugger(
                         post_inc(next_inlay_id),
                         snapshot.buffer.anchor_at(position, bias),
                         &text,
@@ -1724,7 +1724,7 @@ mod tests {
                         .anchor_before(MultiBufferOffset(3)),
                     "|123|",
                 ),
-                Inlay::mock_hint(
+                Inlay::debugger(
                     post_inc(&mut next_inlay_id),
                     buffer
                         .read(cx)
@@ -1959,7 +1959,7 @@ mod tests {
                         .anchor_before(MultiBufferOffset(4)),
                     "|456|",
                 ),
-                Inlay::mock_hint(
+                Inlay::debugger(
                     post_inc(&mut next_inlay_id),
                     buffer
                         .read(cx)

@@ -833,7 +833,16 @@ impl MultiWorkspace {
         self.held[displayed].activated_at = Some(stamp);
 
         if !old_active_was_retained {
-            self.detach_workspace(&old_active_workspace, cx);
+            if old_active_workspace
+                .read(cx)
+                .has_unconfirmed_unsaved_changes(cx)
+            {
+                let key = old_active_workspace.read(cx).project_group_key(cx);
+                let index = self.hold(old_active_workspace, window, cx);
+                self.pin(index, key, cx);
+            } else {
+                self.detach_workspace(&old_active_workspace, cx);
+            }
         }
 
         // The platform window is shared across all workspaces in this window.
@@ -1071,7 +1080,9 @@ impl MultiWorkspace {
         cx: &mut Context<Self>,
     ) -> Entity<Workspace> {
         let workspace = cx.new(|cx| Workspace::test_new(project, window, cx));
+        self.retain_active_workspace(cx);
         self.activate(workspace.clone(), None, window, cx);
+        self.retain_active_workspace(cx);
         workspace
     }
 

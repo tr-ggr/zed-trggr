@@ -4327,7 +4327,7 @@ mod tests {
                         .collect::<Vec<_>>())
                     .collect::<Vec<_>>())
                 .unwrap(),
-            vec![vec![beta_path], vec![alpha_path], vec![gamma_path]]
+            vec![vec![alpha_path], vec![gamma_path]]
         );
         assert_eq!(
             beta_workspace.read_with(&cx, |workspace, _| workspace

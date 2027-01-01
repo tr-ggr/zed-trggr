@@ -6612,6 +6612,14 @@ pub mod test {
             app_state
         });
 
+        app_state.languages.add(Arc::new(language::Language::new(
+            language::LanguageConfig {
+                name: "Rust".into(),
+                ..Default::default()
+            },
+            None,
+        )));
+
         let fake_fs = app_state.fs.as_fake();
 
         fake_fs
@@ -6662,21 +6670,7 @@ pub mod test {
 
         settings_window.update_in(cx, |settings_window, window, cx| {
             assert_eq!(settings_window.current_file, SettingsUiFile::User);
-            settings_window.push_sub_page(
-                SubPageLink {
-                    title: "Rust".into(),
-                    r#type: SubPageType::Language,
-                    description: None,
-                    search_aliases: &[],
-                    json_path: None,
-                    in_json: true,
-                    files: USER | PROJECT,
-                    render: |_, _, _, _| gpui::Empty.into_any_element(),
-                },
-                "Languages".into(),
-                window,
-                cx,
-            );
+            assert!(settings_window.navigate_to_sub_page("languages.Rust", window, cx));
 
             let project_file_index = settings_window
                 .files

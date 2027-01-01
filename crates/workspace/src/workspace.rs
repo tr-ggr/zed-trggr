@@ -3826,6 +3826,13 @@ impl Workspace {
         }
     }
 
+    /// Whether replacing this workspace would drop unsaved changes without the
+    /// user having been asked. `prepare_to_close` removes the workspace from the
+    /// session once the user agrees to close it.
+    pub(crate) fn has_unconfirmed_unsaved_changes(&self, cx: &App) -> bool {
+        self.session_id.is_some() && self.items(cx).any(|item| item.is_dirty(cx))
+    }
+
     pub fn prepare_to_close(
         &mut self,
         close_intent: CloseIntent,

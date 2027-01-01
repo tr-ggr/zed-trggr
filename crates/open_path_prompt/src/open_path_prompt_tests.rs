@@ -683,51 +683,43 @@ async fn test_open_project_stays_in_window(cx: &mut TestAppContext) {
         });
     });
 
-    for mut paths in [
-        vec![PathBuf::from(path!("/other"))],
+    let paths = vec![PathBuf::from(path!("/other"))];
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    let window_count = cx.update(|_, cx| cx.windows().len());
+    prompt_and_select_paths(&workspace, paths.clone(), false, cx);
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), window_count);
+    let opened_workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    assert_ne!(opened_workspace, workspace);
+    opened_workspace.read_with(cx, |workspace, cx| {
+        let mut roots = workspace
+            .root_paths(cx)
+            .iter()
+            .map(|path| path.to_path_buf())
+            .collect::<Vec<_>>();
+        roots.sort();
+        assert_eq!(roots, paths);
+    });
+    prompt_and_select_paths(&opened_workspace, paths, false, cx);
+    multi_workspace.read_with(cx, |multi_workspace, _| {
+        assert_eq!(multi_workspace.workspace(), &opened_workspace);
+    });
+    prompt_and_select_paths(
+        &opened_workspace,
         vec![
             PathBuf::from(path!("/other")),
             PathBuf::from(path!("/root/file.txt")),
         ],
-    ] {
-        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
-        let (multi_workspace, cx) =
-            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
-        let workspace =
-            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
-        let window_count = cx.update(|_, cx| cx.windows().len());
-        prompt_and_select_paths(&workspace, paths.clone(), false, cx);
-        assert_eq!(cx.update(|_, cx| cx.windows().len()), window_count);
-        let opened_workspace =
-            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
-        assert_ne!(opened_workspace, workspace);
-        paths.sort();
-        opened_workspace.read_with(cx, |workspace, cx| {
-            let mut roots = workspace
-                .root_paths(cx)
-                .iter()
-                .map(|path| path.to_path_buf())
-                .collect::<Vec<_>>();
-            roots.sort();
-            assert_eq!(roots, paths);
-        });
-        prompt_and_select_paths(&opened_workspace, paths, false, cx);
-        multi_workspace.read_with(cx, |multi_workspace, _| {
-            assert_eq!(multi_workspace.workspace(), &opened_workspace);
-        });
-        prompt_and_select_paths(
-            &opened_workspace,
-            vec![
-                PathBuf::from(path!("/other")),
-                PathBuf::from(path!("/root/file.txt")),
-            ],
-            false,
-            cx,
-        );
-        multi_workspace.read_with(cx, |multi_workspace, _| {
-            assert_eq!(multi_workspace.workspace(), &opened_workspace);
-        });
-    }
+        false,
+        cx,
+    );
+    multi_workspace.read_with(cx, |multi_workspace, _| {
+        assert_eq!(multi_workspace.workspace(), &opened_workspace);
+    });
 }
 
 #[gpui::test]

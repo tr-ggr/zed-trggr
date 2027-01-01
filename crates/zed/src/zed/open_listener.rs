@@ -2735,7 +2735,11 @@ mod tests {
 
         assert_eq!(status, 0);
         assert!(prompt_shown, "prompt should be shown");
-        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(
+            cx.windows().len(),
+            2,
+            "a folder that is not open yet does not replace the project in the existing window"
+        );
 
         let settings_text = app_state
             .fs

@@ -1073,6 +1073,7 @@ mod tests {
             .as_fake()
             .insert_tree(path!("/project"), json!({ "src": { "lib.rs": "" } }))
             .await;
+        let local_project = Project::test(app_state.fs.clone(), [], cx).await;
         let local_workspace = window
             .update(cx, |multi_workspace, window, cx| {
                 assert!(
@@ -1084,11 +1085,10 @@ mod tests {
                         .is_via_remote_server()
                 );
                 window.activate_window();
-                multi_workspace
-                    .workspaces()
-                    .find(|workspace| workspace.read(cx).project().read(cx).is_local())
-                    .cloned()
-                    .expect("remote connection setup should retain the initial local workspace")
+                let local_workspace =
+                    cx.new(|cx| Workspace::new(None, local_project, app_state.clone(), window, cx));
+                multi_workspace.add(local_workspace.clone(), window, cx);
+                local_workspace
             })
             .unwrap();
 

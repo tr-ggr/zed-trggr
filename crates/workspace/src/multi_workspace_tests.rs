@@ -901,7 +901,9 @@ async fn test_switching_projects_closes_unretained_active_workspace(cx: &mut Tes
     );
 
     let workspace_b = multi_workspace.update_in(cx, |mw, window, cx| {
-        mw.test_add_workspace(project_b, window, cx)
+        let workspace = cx.new(|cx| Workspace::test_new(project_b, window, cx));
+        mw.activate(workspace.clone(), None, window, cx);
+        workspace
     });
     cx.run_until_parked();
 
@@ -1444,4 +1446,55 @@ async fn test_nearest_retained_workspace_skips_disconnected_workspace(cx: &mut T
             "a disconnected workspace should not be selected as a fallback"
         );
     });
+}
+
+#[gpui::test]
+async fn test_replaced_workspace_is_kept_until_its_unsaved_changes_are_confirmed(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root_a", json!({ "file.txt": "" })).await;
+    fs.insert_tree("/root_b", json!({ "file.txt": "" })).await;
+    cx.update(|cx| <dyn Fs>::set_global(fs.clone(), cx));
+
+    for (is_dirty, is_confirmed, expected_count) in
+        [(false, false, 1), (true, false, 2), (true, true, 1)]
+    {
+        let project_a = Project::test(fs.clone(), ["/root_a".as_ref()], cx).await;
+        let project_b = Project::test(fs.clone(), ["/root_b".as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
+        let workspace_a =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        workspace_a.update_in(cx, |workspace, window, cx| {
+            let item = cx.new(|cx| TestItem::new(cx).with_dirty(is_dirty));
+            workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+        });
+
+        if is_confirmed {
+            let should_close = workspace_a.update_in(cx, |workspace, window, cx| {
+                workspace.prepare_to_close(CloseIntent::ReplaceWindow, window, cx)
+            });
+            cx.run_until_parked();
+            if cx.has_pending_prompt() {
+                cx.simulate_prompt_answer("Don't Save");
+            }
+            assert!(should_close.await.unwrap());
+        }
+
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            let workspace_b = cx.new(|cx| Workspace::test_new(project_b, window, cx));
+            multi_workspace.activate(workspace_b, None, window, cx);
+        });
+        cx.run_until_parked();
+
+        multi_workspace.read_with(cx, |multi_workspace, _| {
+            assert_eq!(
+                multi_workspace.workspaces().count(),
+                expected_count,
+                "dirty: {is_dirty}, confirmed: {is_confirmed}"
+            );
+        });
+    }
 }
