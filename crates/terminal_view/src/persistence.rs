@@ -6,7 +6,7 @@ use gpui::{AppContext as _, AsyncWindowContext, Axis, Entity, Task, WeakEntity};
 use project::Project;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use ui::{App, Context, Window};
+use ui::{App, Window, px};
 use util::ResultExt as _;
 
 use db::{
@@ -15,21 +15,37 @@ use db::{
     sqlez_macros::sql,
 };
 use workspace::{
-    ItemHandle, ItemId, Member, Pane, PaneAxis, PaneGroup, SerializableItem as _, SplitDirection,
-    Workspace, WorkspaceDb, WorkspaceId,
+    ItemId, Member, Pane, PaneAxis, PaneGroup, SerializableItem as _, Workspace, WorkspaceDb,
+    WorkspaceId,
 };
 
 use crate::{
     TerminalView, default_working_directory,
-    terminal_panel::{TerminalPanel, new_terminal_pane},
+    terminal_panel::{TerminalGroup, TerminalPanel, new_terminal_pane},
 };
 
-pub(crate) fn serialize_pane_group(
-    pane_group: &PaneGroup,
-    active_pane: &Entity<Pane>,
+pub(crate) fn serialize_terminal_groups(
+    groups: &[TerminalGroup],
+    active_group_index: usize,
     cx: &mut App,
-) -> SerializedPaneGroup {
-    build_serialized_pane_group(&pane_group.root, active_pane, cx)
+) -> SerializedItems {
+    let mut serialized_groups = Vec::new();
+    let mut active_group = 0;
+    for (index, group) in groups.iter().enumerate() {
+        let serialized = build_serialized_pane_group(&group.center.root, &group.active_pane, cx);
+        // Task terminals aren't restored, so a group of them would come back as an empty shell.
+        if !serialized.has_terminals() {
+            continue;
+        }
+        if index <= active_group_index {
+            active_group = serialized_groups.len();
+        }
+        serialized_groups.push(serialized);
+    }
+    SerializedItems::WithGroups {
+        groups: serialized_groups,
+        active_group,
+    }
 }
 
 fn build_serialized_pane_group(
@@ -78,12 +94,10 @@ fn serialize_pane(pane: &Entity<Pane>, active: bool, cx: &mut App) -> Serialized
         .map(|item| item.item_id().as_u64())
         .filter(|active_id| items_to_serialize.contains(active_id));
 
-    let pinned_count = pane.pinned_count();
     SerializedPane {
         active,
         children,
         active_item,
-        pinned_count,
     }
 }
 
@@ -97,102 +111,81 @@ pub(crate) fn deserialize_terminal_panel(
     cx: &mut App,
 ) -> Task<anyhow::Result<usize>> {
     window.spawn(cx, async move |cx| {
-        let restored_items = match &serialized_panel.items {
-            SerializedItems::NoSplits(item_ids) => {
-                let items = deserialize_terminal_views(
-                    database_id,
-                    project,
+        let SerializedTerminalPanel {
+            items,
+            active_item_id,
+            tabs_width,
+        } = serialized_panel;
+        // Before splits existed, the restored terminals were added behind the ones opened meanwhile.
+        let prefers_interim_terminal = matches!(items, SerializedItems::NoSplits(_));
+        let (serialized_groups, active_group) = items.into_groups(active_item_id);
+        let active_serialized_group = active_group.min(serialized_groups.len().saturating_sub(1));
+
+        let deserialized_groups = join_all(serialized_groups.iter().map(|serialized_group| {
+            let workspace = workspace.clone();
+            let project = project.clone();
+            let terminal_panel = terminal_panel.clone();
+            let mut cx = cx.clone();
+            async move {
+                deserialize_pane_group(
                     workspace,
-                    item_ids.as_slice(),
-                    cx,
+                    project,
+                    terminal_panel,
+                    database_id,
+                    serialized_group,
+                    &mut cx,
                 )
-                .await;
-                let restored_items = items.len();
-                let active_item = serialized_panel.active_item_id;
-                terminal_panel.update_in(cx, |terminal_panel, window, cx| {
-                    terminal_panel.active_pane.update(cx, |pane, cx| {
-                        populate_pane_items(pane, items, active_item, window, cx);
-                    });
-                })?;
-                restored_items
+                .await
             }
-            SerializedItems::WithSplits(serialized_pane_group) => {
-                let center_pane = deserialize_pane_group(
-                    workspace,
-                    project,
-                    terminal_panel.clone(),
-                    database_id,
-                    serialized_pane_group,
-                    cx,
-                )
-                .await;
-                if let Some((center_group, active_pane)) = center_pane {
-                    terminal_panel.update_in(cx, |terminal_panel, window, cx| {
-                        let interim_panes = terminal_panel
-                            .center
-                            .panes()
-                            .into_iter()
-                            .filter(|pane| pane.read(cx).items_len() > 0)
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        let focused_interim_pane = interim_panes
-                            .iter()
-                            .find(|pane| pane.read(cx).has_focus(window, cx))
-                            .cloned();
-                        terminal_panel.center = PaneGroup::with_root(center_group);
-                        terminal_panel.active_pane =
-                            active_pane.unwrap_or_else(|| terminal_panel.center.first_pane());
-                        let restored_items = terminal_panel
-                            .center
-                            .panes()
-                            .into_iter()
-                            .map(|pane| pane.read(cx).items_len())
-                            .sum::<usize>();
-                        let restored_pane = terminal_panel.active_pane.clone();
-                        for interim_pane in &interim_panes {
-                            terminal_panel.center.split(
-                                &restored_pane,
-                                interim_pane,
-                                SplitDirection::Right,
-                            );
-                        }
-                        if let Some(focused_interim_pane) = focused_interim_pane {
-                            terminal_panel.active_pane = focused_interim_pane;
-                        }
-                        restored_items
-                    })?
-                } else {
-                    0
+        }))
+        .await;
+
+        terminal_panel.update_in(cx, |terminal_panel, window, cx| {
+            if let Some(tabs_width) = tabs_width {
+                terminal_panel.tabs_width = px(tabs_width);
+            }
+
+            let mut groups = Vec::new();
+            let mut active_group_index = 0;
+            for (index, (root, active_pane)) in deserialized_groups
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, group)| Some((index, group?)))
+            {
+                if index <= active_serialized_group {
+                    active_group_index = groups.len();
                 }
+                let center = PaneGroup::with_root(root);
+                let active_pane = active_pane.unwrap_or_else(|| center.first_pane());
+                groups.push(TerminalGroup {
+                    center,
+                    active_pane,
+                });
             }
-        };
+            let restored_items = groups
+                .iter()
+                .flat_map(|group| group.center.panes())
+                .map(|pane| pane.read(cx).items_len())
+                .sum::<usize>();
+            if groups.is_empty() {
+                return restored_items;
+            }
 
-        Ok(restored_items)
+            let interim_pane = terminal_panel.active_pane().clone();
+            let keep_interim_active = interim_pane.read(cx).items_len() > 0
+                && (prefers_interim_terminal || interim_pane.read(cx).has_focus(window, cx));
+            groups.extend(terminal_panel.take_non_empty_groups(cx));
+            if keep_interim_active
+                && let Some(index) = groups
+                    .iter()
+                    .position(|group| group.contains(&interim_pane))
+            {
+                active_group_index = index;
+            }
+            terminal_panel.set_groups(groups, active_group_index, cx);
+            restored_items
+        })
     })
-}
-
-fn populate_pane_items(
-    pane: &mut Pane,
-    items: Vec<Entity<TerminalView>>,
-    active_item: Option<u64>,
-    window: &mut Window,
-    cx: &mut Context<Pane>,
-) {
-    let interim_active_item = (pane.items_len() > 0).then(|| pane.active_item()).flatten();
-    let mut active_item_index = None;
-    for (item_index, item) in (pane.items_len()..).zip(items) {
-        if Some(item.item_id().as_u64()) == active_item {
-            active_item_index = Some(item_index);
-        }
-        pane.add_item(Box::new(item), false, false, None, window, cx);
-    }
-    if let Some(interim_active_item) = interim_active_item {
-        if let Some(index) = pane.index_for_item(interim_active_item.as_ref()) {
-            pane.activate_item(index, false, false, window, cx);
-        }
-    } else if let Some(index) = active_item_index {
-        pane.activate_item(index, false, false, window, cx);
-    }
 }
 
 #[async_recursion(?Send)]
@@ -249,14 +242,12 @@ async fn deserialize_pane_group(
                     new_terminal_pane(
                         workspace.clone(),
                         project.clone(),
-                        terminal_panel.active_pane.read(cx).is_zoomed(),
+                        terminal_panel.active_pane().read(cx).is_zoomed(),
                         window,
                         cx,
                     )
                 })
                 .log_err()?;
-            let active_item = serialized_pane.active_item;
-            let pinned_count = serialized_pane.pinned_count;
             let new_items = deserialize_terminal_views(
                 workspace_id,
                 project.clone(),
@@ -270,8 +261,9 @@ async fn deserialize_pane_group(
                     let new_items = new_items.await;
 
                     let items = pane.update_in(cx, |pane, window, cx| {
-                        populate_pane_items(pane, new_items, active_item, window, cx);
-                        pane.set_pinned_count(pinned_count.min(pane.items_len()));
+                        for item in new_items {
+                            pane.add_item(Box::new(item), false, false, None, window, cx);
+                        }
                         pane.items_len()
                     });
                     // Avoid blank panes in splits
@@ -346,6 +338,8 @@ pub(crate) struct SerializedTerminalPanel {
     pub items: SerializedItems,
     // A deprecated field, kept for backwards compatibility for the code before terminal splits were introduced.
     pub active_item_id: Option<u64>,
+    #[serde(default)]
+    pub tabs_width: Option<f32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -353,7 +347,54 @@ pub(crate) struct SerializedTerminalPanel {
 pub(crate) enum SerializedItems {
     // The data stored before terminal splits were introduced.
     NoSplits(Vec<u64>),
+    // The data stored when every pane had its own tabs.
     WithSplits(SerializedPaneGroup),
+    WithGroups {
+        groups: Vec<SerializedPaneGroup>,
+        active_group: usize,
+    },
+}
+
+impl SerializedItems {
+    /// Converts any stored format to groups whose panes hold at most one terminal, and the index of
+    /// the active group.
+    fn into_groups(self, active_item_id: Option<u64>) -> (Vec<SerializedPaneGroup>, usize) {
+        let (groups, active_group) = match self {
+            SerializedItems::NoSplits(item_ids) => {
+                let active_group = item_ids
+                    .iter()
+                    .position(|item_id| Some(*item_id) == active_item_id)
+                    .unwrap_or(0);
+                let groups = item_ids
+                    .into_iter()
+                    .map(SerializedPaneGroup::single_terminal)
+                    .collect();
+                (groups, active_group)
+            }
+            SerializedItems::WithSplits(group) => (vec![group], 0),
+            SerializedItems::WithGroups {
+                groups,
+                active_group,
+            } => (groups, active_group),
+        };
+
+        let mut normalized_groups = Vec::new();
+        let mut normalized_active_group = 0;
+        for (index, mut group) in groups.into_iter().enumerate() {
+            if index == active_group {
+                normalized_active_group = normalized_groups.len();
+            }
+            let mut background_tabs = Vec::new();
+            group.take_background_tabs(&mut background_tabs);
+            normalized_groups.push(group);
+            normalized_groups.extend(
+                background_tabs
+                    .into_iter()
+                    .map(SerializedPaneGroup::single_terminal),
+            );
+        }
+        (normalized_groups, normalized_active_group)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -366,13 +407,54 @@ pub(crate) enum SerializedPaneGroup {
     },
 }
 
+impl SerializedPaneGroup {
+    fn single_terminal(item_id: u64) -> Self {
+        SerializedPaneGroup::Pane(SerializedPane {
+            active: true,
+            children: vec![item_id],
+            active_item: Some(item_id),
+        })
+    }
+
+    fn has_terminals(&self) -> bool {
+        match self {
+            SerializedPaneGroup::Pane(pane) => !pane.children.is_empty(),
+            SerializedPaneGroup::Group { children, .. } => {
+                children.iter().any(SerializedPaneGroup::has_terminals)
+            }
+        }
+    }
+
+    /// Leaves every pane with the terminal that was visible in it, and collects the others.
+    fn take_background_tabs(&mut self, background_tabs: &mut Vec<u64>) {
+        match self {
+            SerializedPaneGroup::Pane(pane) => {
+                let visible_item = pane
+                    .active_item
+                    .filter(|item_id| pane.children.contains(item_id))
+                    .or_else(|| pane.children.first().copied());
+                background_tabs.extend(
+                    pane.children
+                        .iter()
+                        .copied()
+                        .filter(|item_id| Some(*item_id) != visible_item),
+                );
+                pane.children = visible_item.into_iter().collect();
+            }
+            SerializedPaneGroup::Group { children, .. } => {
+                for child in children {
+                    child.take_background_tabs(background_tabs);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct SerializedPane {
     pub active: bool,
     pub children: Vec<u64>,
     pub active_item: Option<u64>,
-    #[serde(default)]
-    pub pinned_count: usize,
 }
 
 #[derive(Debug)]
@@ -539,5 +621,76 @@ impl TerminalDb {
             FROM terminals
             WHERE item_id = ? AND workspace_id = ?
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group_items(group: &SerializedPaneGroup) -> Vec<Vec<u64>> {
+        match group {
+            SerializedPaneGroup::Pane(pane) => vec![pane.children.clone()],
+            SerializedPaneGroup::Group { children, .. } => {
+                children.iter().flat_map(group_items).collect()
+            }
+        }
+    }
+
+    fn load_groups(json: serde_json::Value) -> (Vec<Vec<Vec<u64>>>, usize) {
+        let panel: SerializedTerminalPanel = serde_json::from_value(json).unwrap();
+        let (groups, active_group) = panel.items.into_groups(panel.active_item_id);
+        (groups.iter().map(group_items).collect(), active_group)
+    }
+
+    #[test]
+    fn test_loads_layout_without_splits() {
+        assert_eq!(
+            load_groups(serde_json::json!({ "items": [1, 2, 3], "active_item_id": 2 })),
+            (vec![vec![vec![1]], vec![vec![2]], vec![vec![3]]], 1)
+        );
+    }
+
+    #[test]
+    fn test_loads_layout_with_tabs_in_splits() {
+        let layout = serde_json::json!({
+            "items": {
+                "Group": {
+                    "axis": "horizontal",
+                    "flexes": [1.0, 1.0],
+                    "children": [
+                        { "Pane": {
+                            "active": false, "children": [1, 2], "active_item": 2, "pinned_count": 1
+                        } },
+                        { "Pane": { "active": true, "children": [3, 4], "active_item": null } },
+                    ]
+                }
+            },
+            "active_item_id": null
+        });
+        assert_eq!(
+            load_groups(layout),
+            (
+                vec![vec![vec![2], vec![3]], vec![vec![1]], vec![vec![4]]],
+                0
+            )
+        );
+    }
+
+    #[test]
+    fn test_loads_groups() {
+        let serialized = SerializedTerminalPanel {
+            items: SerializedItems::WithGroups {
+                groups: vec![
+                    SerializedPaneGroup::single_terminal(1),
+                    SerializedPaneGroup::single_terminal(2),
+                ],
+                active_group: 1,
+            },
+            active_item_id: None,
+            tabs_width: Some(120.),
+        };
+        let json = serde_json::to_value(&serialized).unwrap();
+        assert_eq!(load_groups(json), (vec![vec![vec![1]], vec![vec![2]]], 1));
     }
 }

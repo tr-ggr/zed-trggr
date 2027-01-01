@@ -1308,6 +1308,13 @@
     },
   },
   {
+    "context": "TerminalTabs",
+    "bindings": {
+      "f2": "terminal::RenameTerminal",
+      "delete": ["pane::CloseActiveItem", { "close_pinned": false }],
+    },
+  },
+  {
     "context": "Terminal",
     "bindings": {
       "ctrl-alt-space": "terminal::ShowCharacterPalette",

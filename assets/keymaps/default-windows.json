@@ -1322,6 +1322,14 @@
     },
   },
   {
+    "context": "TerminalTabs",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f2": "terminal::RenameTerminal",
+      "delete": ["pane::CloseActiveItem", { "close_pinned": false }],
+    },
+  },
+  {
     "context": "Terminal",
     "use_key_equivalents": true,
     "bindings": {

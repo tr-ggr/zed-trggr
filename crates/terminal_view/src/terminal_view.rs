@@ -3,6 +3,7 @@ pub mod terminal_element;
 pub mod terminal_panel;
 mod terminal_path_like_target;
 pub mod terminal_scrollbar;
+mod terminal_tabs;
 
 use agent_settings::AgentSettings;
 use editor::{
@@ -1105,6 +1106,53 @@ impl TerminalView {
         self.terminal = terminal;
     }
 
+    pub(crate) fn render_tab_icon(&self, cx: &App) -> AnyElement {
+        let terminal = self.terminal().read(cx);
+        let (icon, icon_color, rerun_button) = match terminal.task() {
+            Some(terminal_task) => match &terminal_task.status {
+                TaskStatus::Running => (
+                    IconName::PlayFilled,
+                    Color::Disabled,
+                    self.rerun_button(terminal_task),
+                ),
+                TaskStatus::Unknown => (
+                    IconName::Warning,
+                    Color::Warning,
+                    self.rerun_button(terminal_task),
+                ),
+                TaskStatus::Completed { success } => {
+                    let rerun_button = self.rerun_button(terminal_task);
+
+                    if *success {
+                        (IconName::Check, Color::Success, rerun_button)
+                    } else {
+                        (IconName::XCircle, Color::Error, rerun_button)
+                    }
+                }
+            },
+            None => (IconName::Terminal, Color::Muted, None),
+        };
+
+        h_flex()
+            .group("term-tab-icon")
+            .child(
+                div()
+                    .when(rerun_button.is_some(), |this| {
+                        this.hover(|style| style.invisible().w_0())
+                    })
+                    .child(Icon::new(icon).color(icon_color)),
+            )
+            .when_some(rerun_button, |this, rerun_button| {
+                this.child(
+                    div()
+                        .absolute()
+                        .visible_on_hover("term-tab-icon")
+                        .child(rerun_button),
+                )
+            })
+            .into_any_element()
+    }
+
     fn rerun_button(&self, task: &TaskState) -> Option<IconButton> {
         if self.read_only || !task.spawned_task.show_rerun {
             return None;
@@ -1537,31 +1585,6 @@ impl Item for TerminalView {
             .cloned()
             .unwrap_or_else(|| terminal.title(true));
 
-        let (icon, icon_color, rerun_button) = match terminal.task() {
-            Some(terminal_task) => match &terminal_task.status {
-                TaskStatus::Running => (
-                    IconName::PlayFilled,
-                    Color::Disabled,
-                    self.rerun_button(terminal_task),
-                ),
-                TaskStatus::Unknown => (
-                    IconName::Warning,
-                    Color::Warning,
-                    self.rerun_button(terminal_task),
-                ),
-                TaskStatus::Completed { success } => {
-                    let rerun_button = self.rerun_button(terminal_task);
-
-                    if *success {
-                        (IconName::Check, Color::Success, rerun_button)
-                    } else {
-                        (IconName::XCircle, Color::Error, rerun_button)
-                    }
-                }
-            },
-            None => (IconName::Terminal, Color::Muted, None),
-        };
-
         let self_handle = self.self_handle.clone();
         h_flex()
             .gap_1()
@@ -1574,25 +1597,7 @@ impl Item for TerminalView {
                     .update(cx, |this, cx| this.rename_terminal(action, window, cx))
                     .ok();
             })
-            .child(
-                h_flex()
-                    .group("term-tab-icon")
-                    .child(
-                        div()
-                            .when(rerun_button.is_some(), |this| {
-                                this.hover(|style| style.invisible().w_0())
-                            })
-                            .child(Icon::new(icon).color(icon_color)),
-                    )
-                    .when_some(rerun_button, |this, rerun_button| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .visible_on_hover("term-tab-icon")
-                                .child(rerun_button),
-                        )
-                    }),
-            )
+            .child(self.render_tab_icon(cx))
             .child(
                 div()
                     .relative()
@@ -1698,20 +1703,13 @@ impl Item for TerminalView {
                     return false;
                 };
 
-                if !terminal_panel.read(cx).center.panes().contains(&&this_pane) {
+                if !terminal_panel.read(cx).contains_pane(&this_pane) {
                     return false;
                 }
 
                 let source = tab.pane.clone();
                 let item_id_to_move = item.item_id();
-                let is_zoomed = {
-                    let terminal_panel = terminal_panel.read(cx);
-                    if terminal_panel.active_pane == this_pane {
-                        active_pane.is_zoomed()
-                    } else {
-                        terminal_panel.active_pane.read(cx).is_zoomed()
-                    }
-                };
+                let is_zoomed = active_pane.is_zoomed();
 
                 let workspace = workspace.downgrade();
                 let terminal_panel = terminal_panel.downgrade();
@@ -1725,10 +1723,12 @@ impl Item for TerminalView {
                                 let new_pane = terminal_panel::new_terminal_pane(
                                     workspace, project, is_zoomed, window, cx,
                                 );
-                                terminal_panel.apply_tab_bar_buttons(&new_pane, cx);
-                                terminal_panel
-                                    .center
-                                    .split(&this_pane, &new_pane, split_direction);
+                                terminal_panel.split_pane(
+                                    &this_pane,
+                                    &new_pane,
+                                    split_direction,
+                                    cx,
+                                );
                                 anyhow::Ok(new_pane)
                             }) else {
                                 return;

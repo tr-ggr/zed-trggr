@@ -2,9 +2,8 @@ use std::{cmp, path::PathBuf, process::ExitStatus, sync::Arc, time::Duration};
 
 use crate::{
     TerminalView, default_working_directory,
-    persistence::{
-        SerializedItems, SerializedTerminalPanel, deserialize_terminal_panel, serialize_pane_group,
-    },
+    persistence::{SerializedTerminalPanel, deserialize_terminal_panel, serialize_terminal_groups},
+    terminal_tabs::DEFAULT_TABS_WIDTH,
 };
 use breadcrumbs::Breadcrumbs;
 use collections::HashMap;
@@ -12,8 +11,8 @@ use db::kvp::KeyValueStore;
 use futures::{channel::oneshot, future::join_all};
 use gpui::{
     Action, Anchor, App, AsyncApp, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, IntoElement, ParentElement, Pixels, Render, Styled, Task, TaskExt, WeakEntity,
-    Window, actions,
+    Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle,
+    Styled, Task, TaskExt, WeakEntity, Window, actions,
 };
 use itertools::Itertools;
 use project::{Fs, Project};
@@ -21,17 +20,14 @@ use project::{Fs, Project};
 use settings::{Settings, TerminalDockPosition};
 use task::{RevealStrategy, RevealTarget, Shell, ShellBuilder, SpawnInTerminal, TaskId};
 use terminal::{Terminal, terminal_settings::TerminalSettings};
-use ui::{
-    ButtonLike, Clickable, CommonAnimationExt, ContextMenu, FluentBuilder, PopoverMenu,
-    SplitButton, Toggleable, Tooltip, prelude::*,
-};
+use ui::{ButtonLike, CommonAnimationExt, ContextMenu, PopoverMenu, SplitButton, prelude::*};
 use util::{ResultExt, TryFutureExt, defer};
 use workspace::{
     ActivateNextPane, ActivatePane, ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight,
-    ActivatePaneUp, ActivatePreviousPane, DraggedTab, ItemId, MoveItemToPane,
-    MoveItemToPaneInDirection, MovePaneDown, MovePaneLeft, MovePaneRight, MovePaneUp, Pane,
-    PaneGroup, SplitDirection, SplitDown, SplitLeft, SplitMode, SplitRight, SplitUp, SwapPaneDown,
-    SwapPaneLeft, SwapPaneRight, SwapPaneUp, ToggleZoom, Workspace,
+    ActivatePaneUp, ActivatePreviousPane, CloseAllItems, DraggedTab, ItemHandle, ItemId,
+    MoveItemToPane, MoveItemToPaneInDirection, MovePaneDown, MovePaneLeft, MovePaneRight,
+    MovePaneUp, Pane, PaneGroup, SplitDirection, SplitMode, SwapPaneDown, SwapPaneLeft,
+    SwapPaneRight, SwapPaneUp, Workspace,
     dock::{DockPosition, Panel, PanelEvent, PanelHandle},
     item::SerializableItem,
     move_active_item, pane,
@@ -73,12 +69,35 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-pub struct TerminalPanel {
-    pub(crate) active_pane: Entity<Pane>,
+/// Terminals that are shown side by side. Every pane holds a single terminal.
+pub(crate) struct TerminalGroup {
     pub(crate) center: PaneGroup,
+    pub(crate) active_pane: Entity<Pane>,
+}
+
+impl TerminalGroup {
+    pub(crate) fn new(pane: Entity<Pane>) -> Self {
+        Self {
+            center: PaneGroup::new(pane.clone()),
+            active_pane: pane,
+        }
+    }
+
+    pub(crate) fn contains(&self, pane: &Entity<Pane>) -> bool {
+        self.center.panes().contains(&pane)
+    }
+}
+
+pub struct TerminalPanel {
+    /// Never empty: once the last terminal is closed, a group with an empty pane remains.
+    groups: Vec<TerminalGroup>,
+    active_group_index: usize,
+    pub(crate) tabs_focus_handle: FocusHandle,
+    pub(crate) tabs_scroll_handle: ScrollHandle,
+    pub(crate) tabs_width: Pixels,
     focus_handle: FocusHandle,
     fs: Arc<dyn Fs>,
-    workspace: WeakEntity<Workspace>,
+    pub(crate) workspace: WeakEntity<Workspace>,
     pending_serialization: Task<Option<()>>,
     pending_terminals_to_add: usize,
     restoring: bool,
@@ -91,10 +110,12 @@ impl TerminalPanel {
     pub fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let project = workspace.project();
         let pane = new_terminal_pane(workspace.weak_handle(), project.clone(), false, window, cx);
-        let center = PaneGroup::new(pane.clone());
-        let terminal_panel = Self {
-            center,
-            active_pane: pane,
+        Self {
+            groups: vec![TerminalGroup::new(pane)],
+            active_group_index: 0,
+            tabs_focus_handle: cx.focus_handle(),
+            tabs_scroll_handle: ScrollHandle::new(),
+            tabs_width: DEFAULT_TABS_WIDTH,
             focus_handle: cx.focus_handle(),
             fs: workspace.app_state().fs.clone(),
             workspace: workspace.weak_handle(),
@@ -104,110 +125,329 @@ impl TerminalPanel {
             _restoration: Task::ready(()),
             deferred_tasks: HashMap::default(),
             active: false,
-        };
-        terminal_panel.apply_tab_bar_buttons(&terminal_panel.active_pane, cx);
-        terminal_panel
+        }
     }
 
-    pub(crate) fn apply_tab_bar_buttons(
-        &self,
-        terminal_pane: &Entity<Pane>,
+    pub(crate) fn groups(&self) -> &[TerminalGroup] {
+        &self.groups
+    }
+
+    pub(crate) fn active_group_index(&self) -> usize {
+        self.active_group_index
+    }
+
+    fn active_group(&self) -> &TerminalGroup {
+        &self.groups[self.active_group_index]
+    }
+
+    fn active_group_mut(&mut self) -> &mut TerminalGroup {
+        &mut self.groups[self.active_group_index]
+    }
+
+    pub(crate) fn active_pane(&self) -> &Entity<Pane> {
+        &self.active_group().active_pane
+    }
+
+    fn group_index_for_pane(&self, pane: &Entity<Pane>) -> Option<usize> {
+        self.groups.iter().position(|group| group.contains(pane))
+    }
+
+    pub(crate) fn contains_pane(&self, pane: &Entity<Pane>) -> bool {
+        self.group_index_for_pane(pane).is_some()
+    }
+
+    fn set_active_pane(&mut self, pane: &Entity<Pane>, cx: &mut Context<Self>) {
+        let Some(group_index) = self.group_index_for_pane(pane) else {
+            return;
+        };
+        if self.active_group_index == group_index && self.active_pane() == pane {
+            return;
+        }
+        self.active_group_index = group_index;
+        self.active_group_mut().active_pane = pane.clone();
+        if let Some(row_index) = self.panes().iter().position(|other| *other == pane) {
+            self.tabs_scroll_handle.scroll_to_item(row_index);
+        }
+        self.serialize(cx);
+        cx.notify();
+    }
+
+    /// Shows the group that contains the pane. Focus moves to the pane when requested, or when it
+    /// would otherwise stay in a terminal that is no longer visible.
+    pub(crate) fn activate_pane(
+        &mut self,
+        pane: &Entity<Pane>,
+        focus: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        terminal_pane.update(cx, |pane, cx| {
-            pane.set_render_tab_bar_buttons(cx, move |pane, window, cx| {
-                let split_context = pane
-                    .active_item()
-                    .and_then(|item| item.downcast::<TerminalView>())
-                    .map(|terminal_view| terminal_view.read(cx).focus_handle.clone());
-                let has_focused_rename_editor = pane
-                    .active_item()
-                    .and_then(|item| item.downcast::<TerminalView>())
-                    .is_some_and(|view| view.read(cx).rename_editor_is_focused(window, cx));
-                if !pane.has_focus(window, cx)
-                    && !pane.context_menu_focused(window, cx)
-                    && !has_focused_rename_editor
-                {
-                    return (None, None);
-                }
-                let focus_handle = pane.focus_handle(cx);
-                let right_children = h_flex()
-                    .gap(DynamicSpacing::Base02.rems(cx))
-                    .child(
-                        PopoverMenu::new("terminal-tab-bar-popover-menu")
-                            .trigger_with_tooltip(
-                                IconButton::new("plus", IconName::Plus).icon_size(IconSize::Small),
-                                Tooltip::text("New…"),
-                            )
-                            .anchor(Anchor::TopRight)
-                            .with_handle(pane.new_item_context_menu_handle.clone())
-                            .menu(move |window, cx| {
-                                let focus_handle = focus_handle.clone();
-                                let menu = ContextMenu::build(window, cx, |menu, _, _| {
-                                    menu.context(focus_handle.clone())
-                                        .action(
-                                            "New Terminal",
-                                            workspace::NewTerminal::default().boxed_clone(),
-                                        )
-                                        // We want the focus to go back to terminal panel once task modal is dismissed,
-                                        // hence we focus that first. Otherwise, we'd end up without a focused element, as
-                                        // context menu will be gone the moment we spawn the modal.
-                                        .action(
-                                            "Spawn Task",
-                                            zed_actions::Spawn::modal().boxed_clone(),
-                                        )
-                                });
+        let previous_pane_had_focus = self.active_pane().read(cx).has_focus(window, cx);
+        self.set_active_pane(pane, cx);
+        if focus || previous_pane_had_focus {
+            window.focus(&pane.focus_handle(cx), cx);
+        }
+    }
 
-                                Some(menu)
-                            }),
-                    )
-                    .child(
-                        PopoverMenu::new("terminal-pane-tab-bar-split")
-                            .trigger_with_tooltip(
-                                IconButton::new("terminal-pane-split", IconName::Split)
-                                    .icon_size(IconSize::Small),
-                                Tooltip::text("Split Pane"),
-                            )
-                            .anchor(Anchor::TopRight)
-                            .with_handle(pane.split_item_context_menu_handle.clone())
-                            .menu({
-                                move |window, cx| {
-                                    ContextMenu::build(window, cx, |menu, _, _| {
-                                        menu.when_some(
-                                            split_context.clone(),
-                                            |menu, split_context| menu.context(split_context),
-                                        )
-                                        .action("Split Right", SplitRight::default().boxed_clone())
-                                        .action("Split Left", SplitLeft::default().boxed_clone())
-                                        .action("Split Up", SplitUp::default().boxed_clone())
-                                        .action("Split Down", SplitDown::default().boxed_clone())
-                                    })
-                                    .into()
-                                }
-                            }),
-                    )
-                    .child({
-                        let zoomed = pane.is_zoomed();
-                        IconButton::new("toggle_zoom", IconName::Maximize)
-                            .icon_size(IconSize::Small)
-                            .toggle_state(zoomed)
-                            .selected_icon(IconName::Minimize)
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                pane.toggle_zoom(&workspace::ToggleZoom, window, cx);
-                            }))
-                            .tooltip(move |_window, cx| {
-                                Tooltip::for_action(
-                                    if zoomed { "Zoom Out" } else { "Zoom In" },
-                                    &ToggleZoom,
-                                    cx,
-                                )
-                            })
-                    })
-                    .into_any_element()
-                    .into();
-                (None, right_children)
-            });
+    pub(crate) fn activate_group(
+        &mut self,
+        group_index: usize,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(group) = self.groups.get(group_index) {
+            let pane = group.active_pane.clone();
+            self.activate_pane(&pane, focus, window, cx);
+        }
+    }
+
+    /// Adds a group after all others and shows it.
+    fn push_group(&mut self, pane: Entity<Pane>, cx: &mut Context<Self>) {
+        self.groups.push(TerminalGroup::new(pane));
+        self.active_group_index = self.groups.len() - 1;
+        cx.notify();
+    }
+
+    /// Returns the pane that the next terminal should be added to, creating a group for it unless
+    /// the panel has no terminals yet.
+    fn pane_for_new_terminal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Entity<Pane>> {
+        let empty_pane = self
+            .panes()
+            .into_iter()
+            .find(|pane| pane.read(cx).items_len() == 0)
+            .cloned();
+        if let Some(pane) = empty_pane {
+            self.set_active_pane(&pane, cx);
+            return Ok(pane);
+        }
+        let pane = self.new_pane(window, cx)?;
+        self.push_group(pane.clone(), cx);
+        Ok(pane)
+    }
+
+    fn new_pane(&self, window: &mut Window, cx: &mut Context<Self>) -> Result<Entity<Pane>> {
+        let project = self
+            .workspace
+            .read_with(cx, |workspace, _| workspace.project().clone())?;
+        let zoomed = self.active_pane().read(cx).is_zoomed();
+        Ok(new_terminal_pane(
+            self.workspace.clone(),
+            project,
+            zoomed,
+            window,
+            cx,
+        ))
+    }
+
+    /// Splits the pane within its group. If the pane is gone by now, the new pane gets a group of
+    /// its own.
+    pub(crate) fn split_pane(
+        &mut self,
+        pane: &Entity<Pane>,
+        new_pane: &Entity<Pane>,
+        direction: SplitDirection,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(group_index) = self.group_index_for_pane(pane) {
+            self.groups[group_index]
+                .center
+                .split(pane, new_pane, direction);
+            self.set_active_pane(new_pane, cx);
+        } else {
+            self.push_group(new_pane.clone(), cx);
+        }
+    }
+
+    /// Moves the pane out of its split into a group of its own, placed right after the original.
+    pub(crate) fn unsplit_pane(&mut self, pane: &Entity<Pane>, cx: &mut Context<Self>) {
+        let Some(group_index) = self.group_index_for_pane(pane) else {
+            return;
+        };
+        let group = &mut self.groups[group_index];
+        match group.center.remove(pane) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                log::error!("failed to unsplit terminal: {error:#}");
+                return;
+            }
+        }
+        if group.active_pane == *pane {
+            group.active_pane = group.center.first_pane();
+        }
+        self.groups
+            .insert(group_index + 1, TerminalGroup::new(pane.clone()));
+        self.active_group_index = group_index + 1;
+        self.serialize(cx);
+        cx.notify();
+    }
+
+    fn remove_pane(
+        &mut self,
+        pane: &Entity<Pane>,
+        focus_on_pane: Option<&Entity<Pane>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group_index) = self.group_index_for_pane(pane) else {
+            return;
+        };
+        if self.panes().len() == 1 {
+            pane.update(cx, |pane, cx| pane.set_zoomed(false, cx));
+            cx.emit(PanelEvent::Close);
+            return;
+        }
+
+        let pane_had_focus = pane.focus_handle(cx).contains_focused(window, cx);
+        let group = &mut self.groups[group_index];
+        if group.center.panes().len() == 1 {
+            self.groups.remove(group_index);
+            if group_index < self.active_group_index || self.active_group_index == self.groups.len()
+            {
+                self.active_group_index -= 1;
+            }
+        } else {
+            group.center.remove(pane).log_err();
+            if group.active_pane == *pane {
+                group.active_pane = group.center.last_pane();
+            }
+        }
+
+        let tabs_lost_focus =
+            !self.should_show_tabs(cx) && self.tabs_focus_handle.is_focused(window);
+        if let Some(focus_on_pane) = focus_on_pane {
+            focus_on_pane.focus_handle(cx).focus(window, cx);
+        } else if pane_had_focus || tabs_lost_focus {
+            self.active_pane().focus_handle(cx).focus(window, cx);
+        }
+        self.serialize(cx);
+        cx.notify();
+    }
+
+    /// Keeps to a single terminal per pane when an item lands in an occupied one, such as when a
+    /// tab is dragged from the editor area.
+    fn split_out_item(
+        &mut self,
+        pane: &Entity<Pane>,
+        item: &dyn ItemHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(new_pane) = self.new_pane(window, cx).log_err() else {
+            return;
+        };
+        let had_focus = pane.read(cx).has_focus(window, cx);
+        self.split_pane(pane, &new_pane, SplitDirection::Right, cx);
+        pane.update(cx, |pane, cx| {
+            pane.remove_item(item.item_id(), false, false, window, cx);
         });
+        new_pane.update(cx, |pane, cx| {
+            pane.add_item(item.boxed_clone(), had_focus, had_focus, None, window, cx);
+        });
+    }
+
+    /// Moves the dragged terminal's whole group to the given position in the list. A terminal from
+    /// the editor area becomes a new group.
+    pub(crate) fn move_dragged_terminal(
+        &mut self,
+        dragged_tab: &DraggedTab,
+        target_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(source_index) = self.group_index_for_pane(&dragged_tab.pane) {
+            self.move_group(source_index, target_index, cx);
+            return;
+        }
+        if dragged_tab.item.downcast::<TerminalView>().is_none() {
+            return;
+        }
+        let source_pane = dragged_tab.pane.clone();
+        let item_id = dragged_tab.item.item_id();
+        let Some(destination_pane) = self.pane_for_new_terminal(window, cx).log_err() else {
+            return;
+        };
+        self.move_group(self.active_group_index, target_index, cx);
+        workspace::move_item(
+            &source_pane,
+            &destination_pane,
+            item_id,
+            0,
+            true,
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn move_group(
+        &mut self,
+        source_index: usize,
+        target_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let target_index = target_index.min(self.groups.len() - 1);
+        if source_index == target_index || source_index >= self.groups.len() {
+            return;
+        }
+        let active_pane = self.active_pane().clone();
+        let group = self.groups.remove(source_index);
+        self.groups.insert(target_index, group);
+        if let Some(active_group_index) = self.group_index_for_pane(&active_pane) {
+            self.active_group_index = active_group_index;
+        }
+        self.serialize(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn kill_panes(
+        &mut self,
+        panes: Vec<Entity<Pane>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for pane in panes {
+            pane.update(cx, |pane, cx| {
+                pane.close_all_items(
+                    &CloseAllItems {
+                        save_intent: None,
+                        close_pinned: true,
+                    },
+                    window,
+                    cx,
+                )
+            })
+            .detach_and_log_err(cx);
+        }
+    }
+
+    pub(crate) fn take_non_empty_groups(&mut self, cx: &App) -> Vec<TerminalGroup> {
+        self.groups
+            .extract_if(.., |group| {
+                group
+                    .center
+                    .panes()
+                    .into_iter()
+                    .any(|pane| pane.read(cx).items_len() > 0)
+            })
+            .collect()
+    }
+
+    pub(crate) fn set_groups(
+        &mut self,
+        groups: Vec<TerminalGroup>,
+        active_group_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if groups.is_empty() {
+            return;
+        }
+        self.active_group_index = active_group_index.min(groups.len() - 1);
+        self.groups = groups;
+        cx.notify();
     }
 
     fn serialization_key(workspace: &Workspace) -> Option<String> {
@@ -266,7 +506,6 @@ impl TerminalPanel {
     ) -> Option<Task<Result<WeakEntity<Terminal>>>> {
         self.restoring = false;
         let has_terminals = self
-            .center
             .panes()
             .into_iter()
             .any(|pane| pane.read(cx).items_len() > 0);
@@ -345,7 +584,6 @@ impl TerminalPanel {
             let alive_item_ids = terminal_panel.upgrade().map(|terminal_panel| {
                 terminal_panel
                     .read(cx)
-                    .center
                     .panes()
                     .into_iter()
                     .flat_map(|pane| pane.read(cx).items())
@@ -365,7 +603,6 @@ impl TerminalPanel {
             terminal_panel
                 .update(cx, |terminal_panel, cx| {
                     let terminals_to_reserialize = terminal_panel
-                        .center
                         .panes()
                         .into_iter()
                         .flat_map(|pane| {
@@ -400,7 +637,7 @@ impl TerminalPanel {
         if should_focus {
             terminal_panel
                 .update_in(cx, |panel, window, cx| {
-                    panel.active_pane.update(cx, |pane, cx| {
+                    panel.active_pane().clone().update(cx, |pane, cx| {
                         pane.focus_active_item(window, cx);
                     });
                 })
@@ -432,21 +669,10 @@ impl TerminalPanel {
                 self.serialize(cx);
             }
             pane::Event::Remove { focus_on_pane } => {
-                let pane_count_before_removal = self.center.panes().len();
-                let _removal_result = self.center.remove(pane);
-                if pane_count_before_removal == 1 {
-                    self.center.first_pane().update(cx, |pane, cx| {
-                        pane.set_zoomed(false, cx);
-                    });
-                    cx.emit(PanelEvent::Close);
-                } else if let Some(focus_on_pane) =
-                    focus_on_pane.as_ref().or_else(|| self.center.panes().pop())
-                {
-                    focus_on_pane.focus_handle(cx).focus(window, cx);
-                }
+                self.remove_pane(pane, focus_on_pane.as_ref(), window, cx);
             }
             pane::Event::ZoomIn => {
-                for pane in self.center.panes() {
+                for pane in self.panes() {
                     pane.update(cx, |pane, cx| {
                         pane.set_zoomed(true, cx);
                     })
@@ -455,7 +681,7 @@ impl TerminalPanel {
                 cx.notify();
             }
             pane::Event::ZoomOut => {
-                for pane in self.center.panes() {
+                for pane in self.panes() {
                     pane.update(cx, |pane, cx| {
                         pane.set_zoomed(false, cx);
                     })
@@ -472,13 +698,16 @@ impl TerminalPanel {
                         });
                     })
                 }
+                if pane.read(cx).items_len() > 1 {
+                    self.split_out_item(pane, item.as_ref(), window, cx);
+                }
                 self.serialize(cx);
             }
             &pane::Event::Split { direction, mode } => {
                 match mode {
                     SplitMode::ClonePane | SplitMode::EmptyPane => {
                         let clone = matches!(mode, SplitMode::ClonePane);
-                        let new_pane = self.new_pane_with_active_terminal(clone, window, cx);
+                        let new_pane = self.new_pane_with_active_terminal(pane, clone, window, cx);
                         let pane = pane.clone();
                         cx.spawn_in(window, async move |panel, cx| {
                             let Some(new_pane) = new_pane.await else {
@@ -486,7 +715,7 @@ impl TerminalPanel {
                             };
                             panel
                                 .update_in(cx, |panel, window, cx| {
-                                    panel.center.split(&pane, &new_pane, direction);
+                                    panel.split_pane(&pane, &new_pane, direction, cx);
                                     window.focus(&new_pane.focus_handle(cx), cx);
                                 })
                                 .ok();
@@ -499,35 +728,27 @@ impl TerminalPanel {
                         else {
                             return;
                         };
-                        let Ok(project) = self
-                            .workspace
-                            .update(cx, |workspace, _| workspace.project().clone())
-                        else {
+                        let Some(new_pane) = self.new_pane(window, cx).log_err() else {
                             return;
                         };
-                        let new_pane =
-                            new_terminal_pane(self.workspace.clone(), project, false, window, cx);
                         new_pane.update(cx, |pane, cx| {
                             pane.add_item(item, true, true, None, window, cx);
                         });
-                        self.center.split(&pane, &new_pane, direction);
+                        self.split_pane(pane, &new_pane, direction, cx);
                         window.focus(&new_pane.focus_handle(cx), cx);
                     }
                 };
             }
             pane::Event::Focus => {
-                self.active_pane = pane.clone();
+                self.set_active_pane(pane, cx);
             }
-            pane::Event::ItemPinned | pane::Event::ItemUnpinned => {
-                self.serialize(cx);
-            }
-
             _ => {}
         }
     }
 
     fn new_pane_with_active_terminal(
         &mut self,
+        source_pane: &Entity<Pane>,
         clone: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -539,9 +760,8 @@ impl TerminalPanel {
         let database_id = workspace.database_id();
         let weak_workspace = self.workspace.clone();
         let project = workspace.project().clone();
-        let active_pane = &self.active_pane;
         let terminal_view = if clone {
-            active_pane
+            source_pane
                 .read(cx)
                 .active_item()
                 .and_then(|item| item.downcast::<TerminalView>())
@@ -563,11 +783,6 @@ impl TerminalPanel {
             default_working_directory(workspace, cx)
         };
 
-        let is_zoomed = if clone {
-            active_pane.read(cx).is_zoomed()
-        } else {
-            false
-        };
         cx.spawn_in(window, async move |panel, cx| {
             let terminal = project
                 .update(cx, |project, cx| match terminal_view {
@@ -586,15 +801,14 @@ impl TerminalPanel {
                     let terminal_view = Box::new(cx.new(|cx| {
                         TerminalView::new(
                             terminal.clone(),
-                            weak_workspace.clone(),
+                            weak_workspace,
                             database_id,
                             project.downgrade(),
                             window,
                             cx,
                         )
                     }));
-                    let pane = new_terminal_pane(weak_workspace, project, is_zoomed, window, cx);
-                    terminal_panel.apply_tab_bar_buttons(&pane, cx);
+                    let pane = terminal_panel.new_pane(window, cx).log_err()?;
                     pane.update(cx, |pane, cx| {
                         pane.add_item(terminal_view, true, true, None, window, cx);
                     });
@@ -801,8 +1015,7 @@ impl TerminalPanel {
                 .map(move |(index, terminal_view)| (index, pane.clone(), terminal_view))
         };
 
-        self.center
-            .panes()
+        self.panes()
             .into_iter()
             .cloned()
             .flat_map(pane_terminal_views)
@@ -819,16 +1032,17 @@ impl TerminalPanel {
     }
 
     fn activate_terminal_view(
-        &self,
+        &mut self,
         pane: &Entity<Pane>,
         item_index: usize,
         focus: bool,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut Context<Self>,
     ) {
         pane.update(cx, |pane, cx| {
             pane.activate_item(item_index, true, focus, window, cx)
-        })
+        });
+        self.activate_pane(pane, focus, window, cx);
     }
 
     pub fn add_center_terminal(
@@ -893,8 +1107,9 @@ impl TerminalPanel {
             let terminal = project
                 .update(cx, |project, cx| project.create_terminal_task(task, cx))
                 .await?;
-            let pane = terminal_panel
-                .read_with(cx, |terminal_panel, _| terminal_panel.active_pane.clone())?;
+            let pane = terminal_panel.update_in(cx, |terminal_panel, window, cx| {
+                terminal_panel.pane_for_new_terminal(window, cx)
+            })??;
             workspace.update_in(cx, |workspace, window, cx| {
                 let terminal_view = Box::new(cx.new(|cx| {
                     TerminalView::new(
@@ -952,8 +1167,11 @@ impl TerminalPanel {
                     .await
             };
 
-            let pane = terminal_panel
-                .read_with(cx, |terminal_panel, _| terminal_panel.active_pane.clone())?;
+            let (pane, panel_had_focus) =
+                terminal_panel.update_in(cx, |terminal_panel, window, cx| {
+                    let had_focus = terminal_panel.active_pane().read(cx).has_focus(window, cx);
+                    anyhow::Ok((terminal_panel.pane_for_new_terminal(window, cx)?, had_focus))
+                })??;
             match terminal {
                 Ok(terminal) => workspace.update_in(cx, |workspace, window, cx| {
                     let terminal_view = Box::new(cx.new(|cx| {
@@ -987,12 +1205,18 @@ impl TerminalPanel {
                 }),
                 Err(error) => {
                     pane.update_in(cx, |pane, window, cx| {
-                        let focus = pane.has_focus(window, cx);
                         let failed_to_spawn = cx.new(|cx| FailedToSpawnTerminal {
                             error: error.to_string(),
                             focus_handle: cx.focus_handle(),
                         });
-                        pane.add_item(Box::new(failed_to_spawn), true, focus, None, window, cx);
+                        pane.add_item(
+                            Box::new(failed_to_spawn),
+                            true,
+                            panel_had_focus,
+                            None,
+                            window,
+                            cx,
+                        );
                     })?;
                     Err(error)
                 }
@@ -1046,7 +1270,7 @@ impl TerminalPanel {
         cx.notify();
     }
 
-    fn serialize(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn serialize(&mut self, cx: &mut Context<Self>) {
         if self.restoring {
             return;
         }
@@ -1066,12 +1290,15 @@ impl TerminalPanel {
                 .timer(Duration::from_millis(50))
                 .await;
             let terminal_panel = terminal_panel.upgrade()?;
-            let items = terminal_panel.update(cx, |terminal_panel, cx| {
-                SerializedItems::WithSplits(serialize_pane_group(
-                    &terminal_panel.center,
-                    &terminal_panel.active_pane,
-                    cx,
-                ))
+            let (items, tabs_width) = terminal_panel.update(cx, |terminal_panel, cx| {
+                (
+                    serialize_terminal_groups(
+                        &terminal_panel.groups,
+                        terminal_panel.active_group_index,
+                        cx,
+                    ),
+                    f32::from(terminal_panel.tabs_width),
+                )
             });
             cx.background_spawn(
                 async move {
@@ -1080,6 +1307,7 @@ impl TerminalPanel {
                         serde_json::to_string(&SerializedTerminalPanel {
                             items,
                             active_item_id: None,
+                            tabs_width: Some(tabs_width),
                         })?,
                     )
                     .await?;
@@ -1118,7 +1346,7 @@ impl TerminalPanel {
             })?;
 
             let reveal_target = terminal_panel.update(cx, |panel, _| {
-                if panel.center.panes().iter().any(|p| **p == task_pane) {
+                if panel.contains_pane(&task_pane) {
                     RevealTarget::Dock
                 } else {
                     RevealTarget::Center
@@ -1198,19 +1426,25 @@ impl TerminalPanel {
     }
 
     fn has_no_terminals(&self, cx: &App) -> bool {
-        self.active_pane.read(cx).items_len() == 0 && self.pending_terminals_to_add == 0
+        self.pending_terminals_to_add == 0
+            && self
+                .panes()
+                .into_iter()
+                .all(|pane| pane.read(cx).items_len() == 0)
     }
 
-    /// Returns all panes in the terminal panel.
+    /// Returns all panes in the terminal panel, including the ones in groups that aren't shown.
     pub fn panes(&self) -> Vec<&Entity<Pane>> {
-        self.center.panes()
+        self.groups
+            .iter()
+            .flat_map(|group| group.center.panes())
+            .collect()
     }
 
     /// Returns all non-empty terminal selections from all terminal views in all panes.
     pub fn terminal_selections(&self, cx: &App) -> Vec<String> {
-        self.center
-            .panes()
-            .iter()
+        self.panes()
+            .into_iter()
             .flat_map(|pane| {
                 pane.read(cx).items().filter_map(|item| {
                     let terminal_view = item.downcast::<crate::TerminalView>()?;
@@ -1238,9 +1472,10 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(pane) = self
+        let group = self.active_group_mut();
+        if let Some(pane) = group
             .center
-            .find_pane_in_direction(&self.active_pane, direction, cx)
+            .find_pane_in_direction(&group.active_pane, direction, cx)
         {
             window.focus(&pane.focus_handle(cx), cx);
         } else {
@@ -1253,21 +1488,24 @@ impl TerminalPanel {
     }
 
     fn swap_pane_in_direction(&mut self, direction: SplitDirection, cx: &mut Context<Self>) {
-        if let Some(to) = self
+        let group = self.active_group_mut();
+        if let Some(to) = group
             .center
-            .find_pane_in_direction(&self.active_pane, direction, cx)
+            .find_pane_in_direction(&group.active_pane, direction, cx)
             .cloned()
         {
-            self.center.swap(&self.active_pane, &to);
+            group.center.swap(&group.active_pane, &to);
             cx.notify();
         }
     }
 
     fn move_pane_to_border(&mut self, direction: SplitDirection, cx: &mut Context<Self>) {
-        if self
+        let group = self.active_group_mut();
+        if group
             .center
-            .move_to_border(&self.active_pane, direction)
-            .unwrap()
+            .move_to_border(&group.active_pane, direction)
+            .log_err()
+            .unwrap_or(false)
         {
             cx.notify();
         }
@@ -1305,7 +1543,6 @@ pub fn new_terminal_pane(
     window: &mut Window,
     cx: &mut Context<TerminalPanel>,
 ) -> Entity<Pane> {
-    let terminal_panel = cx.entity();
     let pane = cx.new(|cx| {
         let mut pane = Pane::new(
             workspace.clone(),
@@ -1319,36 +1556,16 @@ pub fn new_terminal_pane(
         );
         pane.set_zoomed(zoomed, cx);
         pane.display_nav_history_buttons(None);
-        pane.set_should_display_tab_bar(|_, _| true);
+        pane.set_should_display_tab_bar(|_, _| false);
         pane.set_zoom_out_on_close(false);
 
-        let split_closure_terminal_panel = terminal_panel.downgrade();
-        pane.set_can_split(Some(Arc::new(move |pane, dragged_item, _window, cx| {
-            if let Some(tab) = dragged_item.downcast_ref::<DraggedTab>() {
-                let is_current_pane = tab.pane == cx.entity();
-                let Some(can_drag_away) = split_closure_terminal_panel
-                    .read_with(cx, |terminal_panel, _| {
-                        let current_panes = terminal_panel.center.panes();
-                        !current_panes.contains(&&tab.pane)
-                            || current_panes.len() > 1
-                            || (!is_current_pane || pane.items_len() > 1)
-                    })
-                    .ok()
-                else {
-                    return false;
-                };
-                if can_drag_away {
-                    let item = if is_current_pane {
-                        pane.item_for_index(tab.ix)
-                    } else {
-                        tab.pane.read(cx).item_for_index(tab.ix)
-                    };
-                    if let Some(item) = item {
-                        return item.downcast::<TerminalView>().is_some();
-                    }
-                }
-            }
-            false
+        pane.set_can_split(Some(Arc::new(move |_, dragged_item, _window, cx| {
+            dragged_item
+                .downcast_ref::<DraggedTab>()
+                .is_some_and(|tab| {
+                    // A pane holds a single terminal, so splitting it with its own tab is pointless.
+                    tab.pane != cx.entity() && tab.item.downcast::<TerminalView>().is_some()
+                })
         })));
 
         let toolbar = pane.toolbar().clone();
@@ -1468,11 +1685,10 @@ impl Render for TerminalPanel {
         let registrar = cx
             .try_global::<workspace::PaneSearchBarCallbacks>()
             .map(|callbacks| {
-                (callbacks.wrap_div_with_search_actions)(div(), self.active_pane.clone())
+                (callbacks.wrap_div_with_search_actions)(div(), self.active_pane().clone())
             })
             .unwrap_or_else(div);
         let no_items_in_panes = self
-            .center
             .panes()
             .into_iter()
             .all(|pane| pane.read(cx).items_len() == 0);
@@ -1496,30 +1712,55 @@ impl Render for TerminalPanel {
                 )
                 .child(Label::new(label).color(Color::Muted))
         });
+        let header = (!no_items_in_panes).then(|| self.render_header(window, cx));
+        let tabs = self
+            .should_show_tabs(cx)
+            .then(|| self.render_tabs(window, cx));
+        let resize_tabs = cx.listener(Self::resize_tabs);
         self.workspace
             .update(cx, |workspace, cx| {
+                let terminals =
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.active_group().center.render(
+                            workspace.zoomed_item(),
+                            None,
+                            &workspace::PaneRenderContext {
+                                follower_states: &HashMap::default(),
+                                active_call: workspace.active_call(),
+                                active_pane: self.active_pane(),
+                                app_state: workspace.app_state(),
+                                project: workspace.project(),
+                                workspace: &workspace.weak_handle(),
+                            },
+                            window,
+                            cx,
+                        ));
                 registrar
                     .track_focus(&self.focus_handle)
                     .size_full()
                     .relative()
-                    .child(self.center.render(
-                        workspace.zoomed_item(),
-                        None,
-                        &workspace::PaneRenderContext {
-                            follower_states: &HashMap::default(),
-                            active_call: workspace.active_call(),
-                            active_pane: &self.active_pane,
-                            app_state: workspace.app_state(),
-                            project: workspace.project(),
-                            workspace: &workspace.weak_handle(),
-                        },
-                        window,
-                        cx,
-                    ))
+                    .flex()
+                    .flex_col()
+                    .children(header)
+                    .child(
+                        h_flex()
+                            .id("terminal-panel-content")
+                            .on_drag_move(resize_tabs)
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .items_start()
+                            .child(terminals)
+                            .children(tabs),
+                    )
                     .children(restoring_placeholder)
             })
             .ok()
             .map(|div| {
+                let div = self.register_tab_actions(div, cx);
                 div.on_action({
                     cx.listener(|terminal_panel, _: &ActivatePaneLeft, window, cx| {
                         terminal_panel.activate_pane_in_direction(SplitDirection::Left, window, cx);
@@ -1546,10 +1787,10 @@ impl Render for TerminalPanel {
                 })
                 .on_action(
                     cx.listener(|terminal_panel, _action: &ActivateNextPane, window, cx| {
-                        let panes = terminal_panel.center.panes();
+                        let panes = terminal_panel.active_group().center.panes();
                         if let Some(ix) = panes
                             .iter()
-                            .position(|pane| **pane == terminal_panel.active_pane)
+                            .position(|pane| *pane == terminal_panel.active_pane())
                         {
                             let next_ix = (ix + 1) % panes.len();
                             window.focus(&panes[next_ix].focus_handle(cx), cx);
@@ -1558,10 +1799,10 @@ impl Render for TerminalPanel {
                 )
                 .on_action(cx.listener(
                     |terminal_panel, _action: &ActivatePreviousPane, window, cx| {
-                        let panes = terminal_panel.center.panes();
+                        let panes = terminal_panel.active_group().center.panes();
                         if let Some(ix) = panes
                             .iter()
-                            .position(|pane| **pane == terminal_panel.active_pane)
+                            .position(|pane| *pane == terminal_panel.active_pane())
                         {
                             let prev_ix = cmp::min(ix.wrapping_sub(1), panes.len() - 1);
                             window.focus(&panes[prev_ix].focus_handle(cx), cx);
@@ -1570,26 +1811,30 @@ impl Render for TerminalPanel {
                 ))
                 .on_action(
                     cx.listener(|terminal_panel, action: &ActivatePane, window, cx| {
-                        let panes = terminal_panel.center.panes();
+                        let panes = terminal_panel.active_group().center.panes();
                         if let Some(&pane) = panes.get(action.0) {
                             window.focus(&pane.read(cx).focus_handle(cx), cx);
                         } else {
-                            let future =
-                                terminal_panel.new_pane_with_active_terminal(true, window, cx);
+                            let source_pane = terminal_panel.active_pane().clone();
+                            let future = terminal_panel.new_pane_with_active_terminal(
+                                &source_pane,
+                                true,
+                                window,
+                                cx,
+                            );
                             cx.spawn_in(window, async move |terminal_panel, cx| {
                                 if let Some(new_pane) = future.await {
-                                    _ = terminal_panel.update_in(
-                                        cx,
-                                        |terminal_panel, window, cx| {
-                                            terminal_panel.center.split(
-                                                &terminal_panel.active_pane,
+                                    terminal_panel
+                                        .update_in(cx, |terminal_panel, window, cx| {
+                                            terminal_panel.split_pane(
+                                                &source_pane,
                                                 &new_pane,
                                                 SplitDirection::Right,
+                                                cx,
                                             );
-                                            let new_pane = new_pane.read(cx);
                                             window.focus(&new_pane.focus_handle(cx), cx);
-                                        },
-                                    );
+                                        })
+                                        .log_err();
                                 }
                             })
                             .detach();
@@ -1622,13 +1867,13 @@ impl Render for TerminalPanel {
                 }))
                 .on_action(
                     cx.listener(|terminal_panel, action: &MoveItemToPane, window, cx| {
-                        let Some(&target_pane) =
-                            terminal_panel.center.panes().get(action.destination)
+                        let group = terminal_panel.active_group();
+                        let Some(&target_pane) = group.center.panes().get(action.destination)
                         else {
                             return;
                         };
                         move_active_item(
-                            &terminal_panel.active_pane,
+                            &group.active_pane,
                             target_pane,
                             action.focus,
                             true,
@@ -1639,10 +1884,12 @@ impl Render for TerminalPanel {
                 )
                 .on_action(cx.listener(
                     |terminal_panel, action: &MoveItemToPaneInDirection, window, cx| {
-                        let source_pane = &terminal_panel.active_pane;
-                        if let Some(destination_pane) = terminal_panel
-                            .center
-                            .find_pane_in_direction(source_pane, action.direction, cx)
+                        let group = terminal_panel.active_group_mut();
+                        let source_pane = &group.active_pane;
+                        if let Some(destination_pane) =
+                            group
+                                .center
+                                .find_pane_in_direction(source_pane, action.direction, cx)
                         {
                             move_active_item(
                                 source_pane,
@@ -1668,7 +1915,7 @@ impl Focusable for TerminalPanel {
 
 impl Panel for TerminalPanel {
     fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
-        self.active_pane.focus_handle(cx)
+        self.active_pane().focus_handle(cx)
     }
 
     fn position(&self, _window: &Window, cx: &App) -> DockPosition {
@@ -1722,11 +1969,11 @@ impl Panel for TerminalPanel {
     }
 
     fn is_zoomed(&self, _window: &Window, cx: &App) -> bool {
-        self.active_pane.read(cx).is_zoomed()
+        self.active_pane().read(cx).is_zoomed()
     }
 
     fn set_zoomed(&mut self, zoomed: bool, _: &mut Window, cx: &mut Context<Self>) {
-        for pane in self.center.panes() {
+        for pane in self.panes() {
             pane.update(cx, |pane, cx| {
                 pane.set_zoomed(zoomed, cx);
             })
@@ -1758,7 +2005,6 @@ impl Panel for TerminalPanel {
             return None;
         }
         let count = self
-            .center
             .panes()
             .into_iter()
             .map(|pane| pane.read(cx).items_len())
@@ -1797,7 +2043,7 @@ impl Panel for TerminalPanel {
     }
 
     fn pane(&self) -> Option<Entity<Pane>> {
-        Some(self.active_pane.clone())
+        Some(self.active_pane().clone())
     }
 
     fn activation_priority(&self) -> u32 {
@@ -1847,7 +2093,7 @@ mod tests {
     use std::{cell::RefCell, num::NonZero, rc::Rc};
 
     use super::*;
-    use crate::persistence::{SerializedPane, SerializedPaneGroup};
+    use crate::persistence::{SerializedItems, SerializedPane, SerializedPaneGroup};
     use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
     use pretty_assertions::assert_eq;
     use project::FakeFs;
@@ -1910,8 +2156,7 @@ mod tests {
 
         cx.run_until_parked();
 
-        let item_count =
-            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+        let item_count = terminal_panel.read_with(cx, |panel, cx| terminal_count(panel, cx));
 
         assert_eq!(
             item_count, 5,
@@ -2002,7 +2247,7 @@ mod tests {
                 terminal_panel.update(cx, |terminal_panel, cx| {
                     assert!(
                         terminal_panel
-                            .active_pane
+                            .active_pane()
                             .read(cx)
                             .items()
                             .any(|item| item.downcast::<FailedToSpawnTerminal>().is_some()),
@@ -2053,7 +2298,7 @@ mod tests {
         cx.run_until_parked();
         terminal_panel.read_with(cx, |terminal_panel, cx| {
             assert_eq!(terminal_panel.pending_terminals_to_add, 0);
-            assert_eq!(terminal_panel.active_pane.read(cx).items_len(), 0);
+            assert_eq!(terminal_count(terminal_panel, cx), 0);
         });
     }
 
@@ -2094,7 +2339,7 @@ mod tests {
         cx.run_until_parked();
         terminal_panel.read_with(cx, |terminal_panel, cx| {
             assert_eq!(terminal_panel.pending_terminals_to_add, 0);
-            assert_eq!(terminal_panel.active_pane.read(cx).items_len(), 1);
+            assert_eq!(terminal_count(terminal_panel, cx), 1);
         });
     }
 
@@ -2172,7 +2417,7 @@ mod tests {
 
         terminal_panel.read_with(cx, |terminal_panel, cx| {
             assert!(!terminal_panel.restoring);
-            assert_eq!(terminal_panel.active_pane.read(cx).items_len(), 0);
+            assert_eq!(terminal_count(terminal_panel, cx), 0);
         });
         let serialized_state = cx
             .update(|cx| KeyValueStore::global(cx))
@@ -2293,7 +2538,7 @@ mod tests {
             .await
             .unwrap();
         let interim_item_id = terminal_panel.read_with(cx, |terminal_panel, cx| {
-            let pane = terminal_panel.active_pane.read(cx);
+            let pane = terminal_panel.active_pane().read(cx);
             assert_eq!(pane.items_len(), 1);
             pane.active_item().unwrap().item_id()
         });
@@ -2309,6 +2554,7 @@ mod tests {
                     SerializedTerminalPanel {
                         items: SerializedItems::NoSplits(vec![12345]),
                         active_item_id: Some(12345),
+                        tabs_width: None,
                     },
                     terminal_panel.downgrade(),
                     window,
@@ -2322,8 +2568,9 @@ mod tests {
 
         assert_eq!(restored_items, 1);
         terminal_panel.read_with(cx, |terminal_panel, cx| {
-            let pane = terminal_panel.active_pane.read(cx);
-            assert_eq!(pane.items_len(), 2);
+            assert_eq!(terminal_count(terminal_panel, cx), 2);
+            assert_eq!(terminal_panel.groups.len(), 2);
+            let pane = terminal_panel.active_pane().read(cx);
             assert_eq!(
                 pane.active_item().map(|item| item.item_id()),
                 Some(interim_item_id),
@@ -2333,7 +2580,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_split_restore_grafts_interim_pane(cx: &mut TestAppContext) {
+    async fn test_split_restore_keeps_interim_pane(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         init_test(cx);
 
@@ -2366,7 +2613,7 @@ mod tests {
             .await
             .unwrap();
         let interim_pane =
-            terminal_panel.read_with(cx, |terminal_panel, _| terminal_panel.active_pane.clone());
+            terminal_panel.read_with(cx, |terminal_panel, _| terminal_panel.active_pane().clone());
 
         let restored_items = window_handle
             .update(cx, |multi_workspace, window, cx| {
@@ -2382,10 +2629,10 @@ mod tests {
                                 active: true,
                                 children: vec![12345],
                                 active_item: Some(12345),
-                                pinned_count: 0,
                             },
                         )),
                         active_item_id: None,
+                        tabs_width: None,
                     },
                     terminal_panel.downgrade(),
                     window,
@@ -2399,7 +2646,8 @@ mod tests {
 
         assert_eq!(restored_items, 1);
         terminal_panel.read_with(cx, |terminal_panel, cx| {
-            let panes = terminal_panel.center.panes();
+            let panes = terminal_panel.panes();
+            assert_eq!(terminal_panel.groups.len(), 2);
             assert_eq!(
                 panes.len(),
                 2,
@@ -2408,11 +2656,12 @@ mod tests {
             let interim_panes_kept = panes.iter().filter(|pane| **pane == &interim_pane).count();
             assert_eq!(
                 interim_panes_kept, 1,
-                "interim pane must be grafted into the restored center"
+                "interim pane must be kept as its own group"
             );
             assert_eq!(interim_pane.read(cx).items_len(), 1);
             assert_ne!(
-                terminal_panel.active_pane, interim_pane,
+                *terminal_panel.active_pane(),
+                interim_pane,
                 "unfocused interim pane must not become the active pane"
             );
         });
@@ -2617,7 +2866,7 @@ mod tests {
         });
         terminal_panel.read_with(cx, |terminal_panel, cx| {
             assert_eq!(
-                terminal_panel.active_pane.read(cx).items_len(),
+                terminal_count(terminal_panel, cx),
                 1,
                 "the terminal should still be added to the panel"
             );
@@ -2642,7 +2891,7 @@ mod tests {
 
         terminal_panel.update_in(cx, |terminal_panel, window, cx| {
             let terminal_view = terminal_panel
-                .active_pane
+                .active_pane()
                 .read(cx)
                 .active_item()
                 .and_then(|item| item.downcast::<TerminalView>())
@@ -2696,7 +2945,7 @@ mod tests {
         });
         terminal_panel.read_with(cx, |terminal_panel, cx| {
             assert_eq!(
-                terminal_panel.active_pane.read(cx).items_len(),
+                terminal_count(terminal_panel, cx),
                 1,
                 "the task terminal should still be added to the panel"
             );
@@ -2721,7 +2970,7 @@ mod tests {
 
         terminal_panel.update_in(cx, |terminal_panel, window, cx| {
             let terminal_view = terminal_panel
-                .active_pane
+                .active_pane()
                 .read(cx)
                 .active_item()
                 .and_then(|item| item.downcast::<TerminalView>())
@@ -2876,9 +3125,13 @@ mod tests {
         }
         cx.run_until_parked();
 
-        let pane = terminal_panel.read_with(cx, |panel, _| panel.active_pane.clone());
-        let item_ids = pane.read_with(cx, |pane, _| {
-            pane.items().map(|item| item.item_id()).collect::<Vec<_>>()
+        let (pane, item_ids) = terminal_panel.read_with(cx, |panel, cx| {
+            let panes = panel.panes();
+            let item_ids = panes
+                .iter()
+                .flat_map(|pane| pane.read(cx).items().map(|item| item.item_id()))
+                .collect::<Vec<_>>();
+            (panes[0].clone(), item_ids)
         });
         assert_eq!(item_ids.len(), 2);
         assert_eq!(*added_items.borrow(), item_ids);
@@ -2941,7 +3194,7 @@ mod tests {
         let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
 
         let panel_items_before =
-            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+            terminal_panel.read_with(cx, |panel, cx| terminal_count(panel, cx));
         let center_items_before = window_handle
             .read_with(cx, |multi_workspace, cx| {
                 multi_workspace
@@ -2968,8 +3221,7 @@ mod tests {
 
         cx.run_until_parked();
 
-        let panel_items_after =
-            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+        let panel_items_after = terminal_panel.read_with(cx, |panel, cx| terminal_count(panel, cx));
         let center_items_after = window_handle
             .read_with(cx, |multi_workspace, cx| {
                 multi_workspace
@@ -3044,7 +3296,7 @@ mod tests {
         cx.run_until_parked();
 
         let panel_items_before =
-            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+            terminal_panel.read_with(cx, |panel, cx| terminal_count(panel, cx));
 
         window_handle
             .update(cx, |multi_workspace, window, cx| {
@@ -3070,8 +3322,7 @@ mod tests {
                     .items_len()
             })
             .expect("Failed to read center pane items");
-        let panel_items_after =
-            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+        let panel_items_after = terminal_panel.read_with(cx, |panel, cx| terminal_count(panel, cx));
 
         assert_eq!(
             center_items_after,
@@ -3110,7 +3361,7 @@ mod tests {
         cx.run_until_parked();
 
         let panel_items_before =
-            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+            terminal_panel.read_with(cx, |panel, cx| terminal_count(panel, cx));
 
         let center_items_before = window_handle
             .read_with(cx, |multi_workspace, cx| {
@@ -3137,8 +3388,7 @@ mod tests {
             .expect("Failed to dispatch new_terminal");
         cx.run_until_parked();
 
-        let panel_items_after =
-            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+        let panel_items_after = terminal_panel.read_with(cx, |panel, cx| terminal_count(panel, cx));
         let center_items_after = window_handle
             .read_with(cx, |multi_workspace, cx| {
                 multi_workspace
@@ -3211,7 +3461,7 @@ mod tests {
             })
             .expect("Failed to read center pane items");
         let panel_items_before =
-            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+            terminal_panel.read_with(cx, |panel, cx| terminal_count(panel, cx));
 
         window_handle
             .update(cx, |multi_workspace, window, cx| {
@@ -3237,8 +3487,7 @@ mod tests {
                     .items_len()
             })
             .expect("Failed to read center pane items");
-        let panel_items_after =
-            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+        let panel_items_after = terminal_panel.read_with(cx, |panel, cx| terminal_count(panel, cx));
 
         assert_eq!(
             center_items_after,
@@ -3292,7 +3541,7 @@ mod tests {
         cx.run_until_parked();
 
         let panel_items_before =
-            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+            terminal_panel.read_with(cx, |panel, cx| terminal_count(panel, cx));
         let center_items_before = window_handle
             .read_with(cx, |multi_workspace, cx| {
                 multi_workspace
@@ -3318,8 +3567,7 @@ mod tests {
             .expect("Failed to dispatch new_terminal");
         cx.run_until_parked();
 
-        let panel_items_after =
-            terminal_panel.read_with(cx, |panel, cx| panel.active_pane.read(cx).items_len());
+        let panel_items_after = terminal_panel.read_with(cx, |panel, cx| terminal_count(panel, cx));
         let center_items_after = window_handle
             .read_with(cx, |multi_workspace, cx| {
                 multi_workspace
@@ -3340,6 +3588,257 @@ mod tests {
             center_items_after, center_items_before,
             "Center pane should not gain a new terminal when panel is focused"
         );
+    }
+
+    fn terminal_count(panel: &TerminalPanel, cx: &App) -> usize {
+        panel
+            .panes()
+            .into_iter()
+            .map(|pane| pane.read(cx).items_len())
+            .sum()
+    }
+
+    async fn add_terminals(
+        terminal_panel: &Entity<TerminalPanel>,
+        count: usize,
+        cx: &mut VisualTestContext,
+    ) {
+        for _ in 0..count {
+            terminal_panel
+                .update_in(cx, |panel, window, cx| {
+                    panel.add_terminal_shell(false, None, RevealStrategy::Always, window, cx)
+                })
+                .await
+                .expect("Failed to add a terminal");
+        }
+        cx.run_until_parked();
+    }
+
+    /// Splits the active terminal and waits for the new one to start.
+    async fn split_active(terminal_panel: &Entity<TerminalPanel>, cx: &mut VisualTestContext) {
+        let (source_pane, new_pane) = terminal_panel.update_in(cx, |panel, window, cx| {
+            let source_pane = panel.active_pane().clone();
+            let new_pane = panel.new_pane_with_active_terminal(&source_pane, true, window, cx);
+            (source_pane, new_pane)
+        });
+        let new_pane = new_pane.await.expect("Failed to split the terminal");
+        terminal_panel.update(cx, |panel, cx| {
+            panel.split_pane(&source_pane, &new_pane, SplitDirection::Right, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn group_sizes(terminal_panel: &Entity<TerminalPanel>, cx: &VisualTestContext) -> Vec<usize> {
+        terminal_panel.read_with(cx, |panel, cx| {
+            for pane in panel.panes() {
+                assert!(
+                    pane.read(cx).items_len() <= 1,
+                    "a pane must not hold several terminals"
+                );
+            }
+            panel
+                .groups
+                .iter()
+                .map(|group| group.center.panes().len())
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_terminals_are_grouped_by_split(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+
+        add_terminals(&terminal_panel, 1, cx).await;
+        assert_eq!(group_sizes(&terminal_panel, cx), vec![1]);
+        terminal_panel.read_with(cx, |panel, cx| {
+            assert!(
+                !panel.should_show_tabs(cx),
+                "a single terminal needs no list"
+            )
+        });
+
+        split_active(&terminal_panel, cx).await;
+        add_terminals(&terminal_panel, 1, cx).await;
+        assert_eq!(group_sizes(&terminal_panel, cx), vec![2, 1]);
+        terminal_panel.read_with(cx, |panel, cx| {
+            assert!(panel.should_show_tabs(cx));
+            assert_eq!(panel.active_group_index, 1);
+        });
+
+        let split_pane = terminal_panel.read_with(cx, |panel, _| panel.panes()[1].clone());
+        terminal_panel.update(cx, |panel, cx| panel.unsplit_pane(&split_pane, cx));
+        assert_eq!(group_sizes(&terminal_panel, cx), vec![1, 1, 1]);
+        terminal_panel.read_with(cx, |panel, _| {
+            assert_eq!(*panel.active_pane(), split_pane);
+            assert_eq!(panel.active_group_index, 1);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_killing_terminals_updates_groups_and_focus(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+
+        add_terminals(&terminal_panel, 1, cx).await;
+        split_active(&terminal_panel, cx).await;
+        add_terminals(&terminal_panel, 2, cx).await;
+        assert_eq!(group_sizes(&terminal_panel, cx), vec![2, 1, 1]);
+
+        // The last group is active, so its predecessor takes over.
+        terminal_panel.update_in(cx, |panel, window, cx| {
+            let pane = panel.active_pane().clone();
+            panel.kill_panes(vec![pane], window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(group_sizes(&terminal_panel, cx), vec![2, 1]);
+        terminal_panel.update_in(cx, |panel, window, cx| {
+            assert_eq!(panel.active_group_index, 1);
+            assert!(panel.active_pane().read(cx).has_focus(window, cx));
+        });
+
+        // Killing a terminal in the background keeps the active one.
+        let active_pane = terminal_panel.read_with(cx, |panel, _| panel.active_pane().clone());
+        terminal_panel.update_in(cx, |panel, window, cx| {
+            let pane = panel.panes()[0].clone();
+            panel.kill_panes(vec![pane], window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(group_sizes(&terminal_panel, cx), vec![1, 1]);
+        terminal_panel.read_with(cx, |panel, _| assert_eq!(*panel.active_pane(), active_pane));
+
+        terminal_panel.update_in(cx, |panel, window, cx| {
+            let panes = panel.panes().into_iter().cloned().collect();
+            panel.kill_panes(panes, window, cx);
+        });
+        cx.run_until_parked();
+        terminal_panel.read_with(cx, |panel, cx| {
+            assert_eq!(panel.groups.len(), 1);
+            assert!(panel.has_no_terminals(cx));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_tab_actions_move_between_groups(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+
+        add_terminals(&terminal_panel, 3, cx).await;
+        let active_group = |cx: &VisualTestContext| {
+            terminal_panel.read_with(cx, |panel, _| panel.active_group_index)
+        };
+        assert_eq!(active_group(cx), 2);
+
+        cx.dispatch_action(workspace::ActivateNextItem::default());
+        assert_eq!(active_group(cx), 0);
+        cx.dispatch_action(workspace::ActivatePreviousItem::default());
+        assert_eq!(active_group(cx), 2);
+        cx.dispatch_action(workspace::ActivateItem(1));
+        assert_eq!(active_group(cx), 1);
+        cx.dispatch_action(workspace::ActivateLastItem);
+        assert_eq!(active_group(cx), 2);
+
+        let active_pane = terminal_panel.read_with(cx, |panel, _| panel.active_pane().clone());
+        cx.dispatch_action(workspace::SwapItemLeft);
+        assert_eq!(active_group(cx), 1);
+        terminal_panel.read_with(cx, |panel, _| assert_eq!(*panel.active_pane(), active_pane));
+
+        cx.dispatch_action(workspace::CloseOtherItems {
+            save_intent: None,
+            close_pinned: false,
+        });
+        cx.run_until_parked();
+        assert_eq!(group_sizes(&terminal_panel, cx), vec![1]);
+        terminal_panel.read_with(cx, |panel, _| assert_eq!(*panel.active_pane(), active_pane));
+    }
+
+    #[gpui::test]
+    async fn test_moved_item_gets_its_own_split(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+        let workspace = window_handle
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .expect("Failed to read workspace");
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+
+        add_terminals(&terminal_panel, 1, cx).await;
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                TerminalPanel::add_center_terminal(workspace, window, cx, |project, cx| {
+                    project.create_terminal_shell(None, cx)
+                })
+            })
+            .await
+            .expect("Failed to create center terminal");
+        cx.run_until_parked();
+
+        let center_pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let panel_pane = terminal_panel.read_with(cx, |panel, _| panel.active_pane().clone());
+        cx.update(|window, cx| {
+            move_active_item(&center_pane, &panel_pane, true, false, window, cx)
+        });
+        cx.run_until_parked();
+
+        assert_eq!(group_sizes(&terminal_panel, cx), vec![2]);
+        terminal_panel.read_with(cx, |panel, cx| assert_eq!(terminal_count(panel, cx), 2));
+        center_pane.read_with(cx, |pane, _| assert_eq!(pane.items_len(), 0));
+    }
+
+    #[gpui::test]
+    async fn test_groups_are_restored(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+        let workspace = window_handle
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .expect("Failed to read workspace");
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+
+        add_terminals(&terminal_panel, 1, cx).await;
+        split_active(&terminal_panel, cx).await;
+        add_terminals(&terminal_panel, 2, cx).await;
+        let serialized = terminal_panel.update_in(cx, |panel, window, cx| {
+            panel.activate_group(1, false, window, cx);
+            serialize_terminal_groups(&panel.groups, panel.active_group_index, cx)
+        });
+
+        let restored_panel = workspace.update_in(cx, |workspace, window, cx| {
+            cx.new(|cx| TerminalPanel::new(workspace, window, cx))
+        });
+        let restored_items = cx
+            .update(|window, cx| {
+                let project = workspace.read(cx).project().clone();
+                deserialize_terminal_panel(
+                    workspace.downgrade(),
+                    project,
+                    WorkspaceId::default(),
+                    SerializedTerminalPanel {
+                        items: serialized,
+                        active_item_id: None,
+                        tabs_width: Some(200.),
+                    },
+                    restored_panel.downgrade(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("Failed to restore the panel");
+        cx.run_until_parked();
+
+        assert_eq!(restored_items, 4);
+        assert_eq!(group_sizes(&restored_panel, cx), vec![2, 1, 1]);
+        restored_panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.active_group_index, 1);
+            assert_eq!(panel.tabs_width, px(200.));
+        });
     }
 
     fn set_max_tabs(cx: &mut TestAppContext, value: Option<usize>) {
