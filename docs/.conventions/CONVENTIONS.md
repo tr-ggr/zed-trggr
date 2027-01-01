@@ -19,9 +19,7 @@ For voice, tone, and writing style, see the [brand-writer/](./brand-writer/) dir
 - **New settings or configuration options** — Include the setting key, type, default value, and example
 - **New keybindings or commands** — Use `{#action ...}` and `{#kb ...}` syntax
 - **All actions** — Completeness matters; document every action, not just non-obvious ones
-- **New AI capabilities** — Agent tools, providers, workflows
-- **New providers or integrations** — LLM providers, MCP servers, external agents
-- **New tools** — Agent tools, MCP tools, built-in tools
+- **New providers or integrations** — Git hosting providers, debug adapters
 - **New UI panels or views** — Any new panel, sidebar, or view users interact with
 - **Public extension APIs** — For extension developers
 - **Breaking changes** — Even if the fix is simple, document what changed
@@ -44,7 +42,7 @@ For voice, tone, and writing style, see the [brand-writer/](./brand-writer/) dir
 - Introducing a **major feature** with multiple sub-features (e.g., Git integration, Vim mode)
 - The topic requires **extensive configuration examples**
 - Users would search for it **by name** (e.g., "Zed terminal", "Zed snippets")
-- It's a **new category** (e.g., a new AI provider type)
+- It's a **new category** (e.g., a new debugger type)
 
 ### Add to an existing page when:
 
@@ -55,13 +53,12 @@ For voice, tone, and writing style, see the [brand-writer/](./brand-writer/) dir
 
 ### Examples
 
-| Change                               | Action                                 |
-| ------------------------------------ | -------------------------------------- |
-| New "Stash" feature for Git          | Add section to `git.md`                |
-| New "Remote Development" capability  | Create `remote-development.md`         |
-| New setting `git.inline_blame.delay` | Add to existing Git config section     |
-| New AI provider (e.g., "Ollama")     | Add section to `llm-providers.md`      |
-| New agent tool category              | Potentially new page, depends on scope |
+| Change                               | Action                             |
+| ------------------------------------ | ---------------------------------- |
+| New "Stash" feature for Git          | Add section to `git.md`            |
+| New "Remote Development" capability  | Create `remote-development.md`     |
+| New setting `git.inline_blame.delay` | Add to existing Git config section |
+| New debug adapter                    | Add section to `debugger.md`       |
 
 ---
 
@@ -205,7 +202,7 @@ Use blockquote callouts for tips, notes, and warnings:
 ```markdown
 > **Note:** This feature requires signing in.
 
-> **Tip:** Hold `cmd` when submitting to automatically follow the agent.
+> **Tip:** Hold `cmd` and click a link in the terminal to open it.
 
 > **Warning:** This action cannot be undone.
 ```
@@ -215,7 +212,7 @@ Use blockquote callouts for tips, notes, and warnings:
 When behavior differs by version, be explicit:
 
 ```markdown
-> **Note:** In Zed v0.224.0 and above, tool approval is controlled by `agent.tool_permissions.default`.
+> **Note:** As of Zed v0.157, remote development no longer sends traffic through Zed's servers.
 ```
 
 Include the version number and what changed. This helps users on older versions understand why their behavior differs.
@@ -229,7 +226,7 @@ Include the version number and what changed. This helps users on older versions 
 Link to other docs using relative paths:
 
 - `[Vim mode](./vim.md)`
-- `[AI Quick Start](./ai/quick-start.md)`
+- `[All Settings](./reference/all-settings.md)`
 
 ### External Links
 
@@ -243,8 +240,8 @@ End pages with related links when helpful:
 ```markdown
 ## See also
 
-- [Agent Panel](./agent-panel.md): Agentic editing with file read/write
-- [Edit Prediction](./edit-prediction.md): Suggestions while typing
+- [Tasks](./tasks.md): Run commands and scripts from Zed
+- [REPL](./repl.md): Interactive code execution
 ```
 
 ### SEO Linking Guidelines

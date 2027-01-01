@@ -10,7 +10,7 @@ Zed collects anonymous telemetry to understand usage patterns and diagnose issue
 Telemetry falls into two categories:
 
 - **Client-side**: Usage metrics and crash reports. You can disable these in settings.
-- **Server-side**: Collected when using hosted services like AI or Collaboration. Required for these features to function.
+- **Server-side**: Collected when using hosted services like Collaboration. Required for these features to function.
 
 ## Configuring Telemetry Settings
 
@@ -60,15 +60,7 @@ For the full list of event types, see the `Event` enum in [telemetry_events.rs](
 
 ### Server-Side Metrics
 
-When using Zed's hosted services, we collect metadata for rate limiting and billing (e.g., token usage). Zed does not store your prompts or code unless you explicitly share feedback or opt into Edit Prediction training data collection.
-
-For details on AI request paths and opt-in data sharing, see [AI Privacy](./ai/privacy-and-security.md) and [Feedback and Training Data](./ai/ai-improvement.md).
-
-## Zed Business
-
-Administrators on Zed Business can enforce a no-sharing policy org-wide; members can't opt into [Edit Prediction training data sharing](./ai/ai-improvement.md#edit-predictions) or [AI feedback ratings](./ai/ai-improvement.md#ai-feedback-with-ratings). See [Data Sharing](./business/admin-controls.md#data-sharing) in Admin Controls.
-
-<!-- TODO: link to telemetry org-wide disable control once it ships (currently planned for a future release) -->
+When using Zed's hosted services, we collect metadata for rate limiting and billing.
 
 ## Concerns and Questions
 

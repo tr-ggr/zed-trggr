@@ -63,18 +63,6 @@ Note that maintainers will raise non-compliance during the publishing process. S
 - Should your extension only provide snippets, make sure your extension ID reflects that (e.g., by suffixing it with `-snippets`).
 - Only scope your snippets to the global scope if appropriate. Scope language-specific snippets to the given languages.
 
-## MCP Server Extensions
-
-MCP server extensions are being deprecated in favor of the MCP registry. Progress is tracked in [#59351](https://github.com/zed-industries/zed/issues/59351).
-
-As a consequence and to ease migration efforts, new MCP extension submissions will not be accepted at this time.
-
-Authors wishing to publish support for their MCP will have to follow along in the linked issue. Details on making registry-published MCP servers available in Zed will be shared as the migration progresses.
-
-## Agent Server and Slash Command Extensions
-
-Agent server and slash command extensions have been deprecated and submissions will no longer be accepted. If you intend on making an agent server available within Zed, publish it to the [ACP Registry](https://agentclientprotocol.com/registry) instead.
-
 ---
 
 Passing everything on this list? Let's [get your extension published!](./publishing-guide.md)

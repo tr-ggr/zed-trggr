@@ -33,7 +33,7 @@ Use this checklist when your changes affect UI.
 ## Performance {#performance}
 
 - All user interactions must have instant feedback.
-  - If the user requests something slow (e.g. an LLM generation) there should be some indication of the work in progress.
+  - If the user requests something slow (e.g. a project-wide search) there should be some indication of the work in progress.
 - Does it handle large files, big projects, or heavy workloads without degrading?
 - Frames must take no more than 8ms (120fps)
 
