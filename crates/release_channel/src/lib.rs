@@ -205,6 +205,8 @@ impl ReleaseChannel {
     /// Returns the display name for this [`ReleaseChannel`].
     pub fn display_name(&self) -> &'static str {
         match self {
+            // The macOS CLI finds the app bundle by this name, and that bundle is still "Zed Dev".
+            ReleaseChannel::Dev if cfg!(target_os = "linux") => "zed-trggr",
             ReleaseChannel::Dev => "Zed Dev",
             ReleaseChannel::Nightly => "Zed Nightly",
             ReleaseChannel::Preview => "Zed Preview",

@@ -1,7 +1,7 @@
 > [!IMPORTANT]
 > Remove this line to confirm you've reviewed this PR before submitting.
 
-# Zed (tr-ggr fork)
+# zed-trggr
 
 An unofficial fork of [Zed](https://github.com/zed-industries/zed), the high-performance code editor, with the AI features and sign-in removed and a few changes inspired by VS Code.
 
@@ -40,14 +40,14 @@ There are no prebuilt downloads, so you need to build the editor yourself. These
    ./script/install-linux
    ```
 
-Then open **Zed Devel** from your app menu, or run `~/.local/bin/zed`.
+Then open **zed-trggr** from your app menu, or run `~/.local/bin/zed-trggr`.
 
 If the build is killed partway, you probably ran out of memory. Try fewer parallel jobs with `CARGO_BUILD_JOBS=4 ./script/install-linux`.
 
 To try the editor without installing it, run `cargo run` instead of step 3.
 
 > [!NOTE]
-> If you also use the official Zed, both share the settings in `~/.config/zed`. If it is installed in `~/.local`, both also use `~/.local/bin/zed`, so that command opens whichever you installed last.
+> If you also use the official Zed, both share the settings in `~/.config/zed`. The `zed` command still opens the official one.
 
 ### Updating
 
@@ -72,10 +72,10 @@ ZED_CHANNEL=dev ./script/uninstall.sh
 
 Keep `ZED_CHANNEL=dev`: without it, the script removes the official Zed instead.
 
-This removes the app, its menu entry, its saved data and the `~/.local/bin/zed` command. If no other Zed is installed in `~/.local`, it also asks whether to keep your settings.
+This removes the app, its menu entry, its saved data and the `~/.local/bin/zed-trggr` command. If no other Zed is installed in `~/.local`, it also asks whether to keep your settings.
 
 > [!WARNING]
-> The script only looks for other copies of Zed in `~/.local`. If you installed the official Zed with a package manager, back up `~/.local/share/zed` first, because the script deletes that folder and both copies use it. If the official Zed was installed in `~/.local`, reinstall it afterwards to get the `zed` command back.
+> The script only looks for other copies of Zed in `~/.local`. If you installed the official Zed with a package manager, back up `~/.local/share/zed` first, because the script deletes that folder and both copies use it.
 
 To free the disk space used by the build, run `cargo clean` or delete the repository folder.
 
