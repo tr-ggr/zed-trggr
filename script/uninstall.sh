@@ -54,6 +54,13 @@ linux() {
         suffix="-$channel"
     fi
 
+    app_dir="zed$suffix.app"
+    command_name="zed"
+    if [ "$channel" = "dev" ]; then
+        app_dir="zed-trggr.app"
+        command_name="zed-trggr"
+    fi
+
     appid=""
     db_suffix="stable"
     case "$channel" in
@@ -81,10 +88,10 @@ linux() {
     esac
 
     # Remove the app directory
-    rm -rf "$HOME/.local/zed$suffix.app"
+    rm -rf "$HOME/.local/$app_dir"
 
     # Remove the binary symlink
-    rm -f "$HOME/.local/bin/zed"
+    rm -f "$HOME/.local/bin/$command_name"
 
     # Remove the .desktop file
     rm -f "$HOME/.local/share/applications/${appid}.desktop"

@@ -10,6 +10,10 @@ main() {
     arch="$(uname -m)"
     channel="${ZED_CHANNEL:-stable}"
     ZED_VERSION="${ZED_VERSION:-latest}"
+    command_name="zed"
+    if [ "$(uname -s)" = "Linux" ] && [ "$channel" = "dev" ]; then
+        command_name="zed-trggr"
+    fi
     # Use TMPDIR if available (for environments with non-standard temp directories)
     if [ -n "${TMPDIR:-}" ] && [ -d "${TMPDIR}" ]; then
         temp="$(mktemp -d "$TMPDIR/zed-XXXXXX")"
@@ -54,8 +58,8 @@ main() {
 
     "$platform" "$@"
 
-    if [ "$(command -v zed)" = "$HOME/.local/bin/zed" ]; then
-        echo "Zed has been installed. Run with 'zed'"
+    if [ "$(command -v "$command_name")" = "$HOME/.local/bin/$command_name" ]; then
+        echo "Zed has been installed. Run with '$command_name'"
     else
         echo "To run Zed from your terminal, you must add ~/.local/bin to your PATH"
         echo "Run:"
@@ -74,7 +78,7 @@ main() {
                 ;;
         esac
 
-        echo "To run Zed now, '~/.local/bin/zed'"
+        echo "To run Zed now, '~/.local/bin/$command_name'"
     fi
 }
 
@@ -89,6 +93,11 @@ linux() {
     suffix=""
     if [ "$channel" != "stable" ]; then
         suffix="-$channel"
+    fi
+
+    app_dir="zed$suffix.app"
+    if [ "$channel" = "dev" ]; then
+        app_dir="zed-trggr.app"
     fi
 
     appid=""
@@ -112,11 +121,11 @@ linux() {
     esac
 
     # Unpack
-    rm -rf "$HOME/.local/zed$suffix.app"
-    mkdir -p "$HOME/.local/zed$suffix.app"
+    rm -rf "$HOME/.local/$app_dir"
+    mkdir -p "$HOME/.local/$app_dir"
     tar -xzf "$temp/zed-linux-$arch.tar.gz" -C "$HOME/.local/"
 
-    zed_editor="$HOME/.local/zed$suffix.app/libexec/zed-editor"
+    zed_editor="$HOME/.local/$app_dir/libexec/zed-editor"
     if [ -f "$zed_editor" ] && command -v ldd >/dev/null 2>&1; then
         missing="$(ldd "$zed_editor" 2>/dev/null | sed -n 's/^[[:space:]]*\(.*\) => not found$/\1/p')"
         if [ -n "$missing" ]; then
@@ -130,24 +139,24 @@ linux() {
     mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
 
     # Link the binary
-    if [ -f "$HOME/.local/zed$suffix.app/bin/zed" ]; then
-        ln -sf "$HOME/.local/zed$suffix.app/bin/zed" "$HOME/.local/bin/zed"
+    if [ -f "$HOME/.local/$app_dir/bin/zed" ]; then
+        ln -sf "$HOME/.local/$app_dir/bin/zed" "$HOME/.local/bin/$command_name"
     else
         # support for versions before 0.139.x.
-        ln -sf "$HOME/.local/zed$suffix.app/bin/cli" "$HOME/.local/bin/zed"
+        ln -sf "$HOME/.local/$app_dir/bin/cli" "$HOME/.local/bin/$command_name"
     fi
 
     # Copy .desktop file
     desktop_file_path="$HOME/.local/share/applications/${appid}.desktop"
-    src_dir="$HOME/.local/zed$suffix.app/share/applications"
+    src_dir="$HOME/.local/$app_dir/share/applications"
     if [ -f "$src_dir/${appid}.desktop" ]; then
         cp "$src_dir/${appid}.desktop" "${desktop_file_path}"
     else
         # Fallback for older tarballs
         cp "$src_dir/zed$suffix.desktop" "${desktop_file_path}"
     fi
-    sed -i "s|Icon=zed|Icon=$HOME/.local/zed$suffix.app/share/icons/hicolor/512x512/apps/zed.png|g" "${desktop_file_path}"
-    sed -i "s|Exec=zed|Exec=$HOME/.local/zed$suffix.app/bin/zed|g" "${desktop_file_path}"
+    sed -i "s|Icon=zed|Icon=$HOME/.local/$app_dir/share/icons/hicolor/512x512/apps/zed.png|g" "${desktop_file_path}"
+    sed -i "s|Exec=zed|Exec=$HOME/.local/$app_dir/bin/zed|g" "${desktop_file_path}"
 }
 
 macos() {
